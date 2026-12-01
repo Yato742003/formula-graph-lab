@@ -145,8 +145,23 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
+}
+
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  padding-right: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.4;
 }
 
 button {
@@ -1619,14 +1634,22 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   width: 100%;
+  min-width: 0;
 }
 
 .import-compact-info {
   display: flex;
+  flex: 1 1 0%;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.import-compact-actions {
+  flex-shrink: 0;
 }
 
 .import-label {
@@ -1640,12 +1663,14 @@ button {
 
 .import-form {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .paper-url-input {
-  flex: 1 1 auto;
+  flex: 1 1 200px;
   min-width: 0;
   height: 40px;
   border-color: #d8ddeb;
@@ -4216,6 +4241,13 @@ button {
   background: #fff;
   color: #101828;
   font-size: 12px;
+  box-sizing: border-box;
+}
+
+.research-move-form select {
+  height: 38px;
+  padding-right: 28px;
+  line-height: 1.35;
 }
 
 .research-move-form select:focus-visible,
@@ -5610,24 +5642,26 @@ button {
   line-height: 1.45;
 }
 
+.inspector-latex-math,
 .formula-display .inspector-latex-math {
   display: block;
   width: 100%;
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
   overflow-x: auto;
   overflow-y: hidden;
   padding: 8px 10px;
   background: var(--muted);
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 1.02rem;
+  font-size: 0.92rem;
   color: var(--foreground);
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  scrollbar-width: thin;
   white-space: nowrap;
 }
 
+.inspector-latex-math .katex,
 .formula-display .inspector-latex-math .katex {
   font-size: 0.95em;
   white-space: nowrap;
@@ -7107,8 +7141,24 @@ html {
   background: var(--card);
   padding: 10px 16px;
   min-height: 0;
-  grid-template-columns: auto minmax(220px, 1fr) auto;
-  gap: 12px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.wb-shell .import-strip .import-form {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wb-shell .import-strip .import-notice {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wb-shell .import-strip.is-compact {
@@ -7326,10 +7376,18 @@ html {
 .wb-inspector-body {
   flex: 1 1 0%;
   min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 12px;
   font-size: 12px;
   scrollbar-gutter: stable;
+}
+
+.wb-inspector-body > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .wb-inspector-body .wb-inspector-section,
@@ -7475,7 +7533,9 @@ html {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
     min-height: 100dvh;
-    overflow: visible;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .wb-shell > .wb-sidebar,
@@ -7484,7 +7544,10 @@ html {
   .wb-shell .wb-inspector.inspector-panel {
     grid-column: 1 / -1;
     height: auto;
-    overflow: visible;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .wb-sidebar {
@@ -7503,12 +7566,46 @@ html {
   .wb-main-scroll.is-graph-canvas,
   .wb-inspector-body {
     height: auto;
-    overflow: visible;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-y: visible;
   }
 
   .wb-main-scroll.is-graph-canvas > .graph-panel {
     height: auto;
-    overflow: visible;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-y: visible;
+  }
+
+  .wb-shell .import-strip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .wb-shell .import-strip .import-form {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .wb-shell .import-strip .paper-url-input {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .wb-shell .import-strip .import-notice {
+    white-space: normal;
+  }
+
+  .wb-shell .relation-toolbar {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 
   .wb-shell .wb-inspector,
@@ -7519,6 +7616,22 @@ html {
 
   .wb-import-stepper {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .wb-subbar {
+    height: auto;
+    min-height: 42px;
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .wb-subbar-left,
+  .wb-subbar-right {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 }
 

@@ -269,7 +269,7 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
         />
         <span>
           {track === 'auto_inferred'
-            ? 'Lean 4 export requires Human-Certified contracts'
+            ? 'Lean 4 export (Certified only)'
             : 'Export audited Lean 4 statement'}
         </span>
       </label>

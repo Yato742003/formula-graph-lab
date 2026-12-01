@@ -7,6 +7,7 @@ import ResearchCreatePanel from './research-create-panel';
 import ResearchMovePanel from './research-move-panel';
 import StageNav, {
   WorkbenchLeftSpine,
+  useIsMobileViewport,
   useSampleWalkthrough,
   useWorkbenchStageShortcuts,
   useWorkspaceLocation,
@@ -239,6 +240,17 @@ function authorsLabel(authors: string[]): string {
   if (authors.length === 0) return 'Authors unavailable';
   if (authors.length === 1) return authors[0];
   return `${authors[0]} et al.`;
+}
+
+function shortEntityId(id: string): string {
+  const trimmed = id.trim();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) {
+    return `${trimmed.slice(0, 8)}…${trimmed.slice(-4)}`;
+  }
+  if (trimmed.length > 26) {
+    return `${trimmed.slice(0, 14)}…${trimmed.slice(-6)}`;
+  }
+  return trimmed;
 }
 
 function payloadString(
@@ -692,7 +704,18 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
   const [searchNotice, setSearchNotice] = useState(
     'Search exact symbols, concepts, claims, and neighboring evidence',
   );
-  const [isLeftCollapsed, setIsLeftCollapsed] = useState(false);
+  const isMobileViewport = useIsMobileViewport();
+  const [leftCollapsedOverride, setLeftCollapsedOverride] = useState<boolean | null>(null);
+  const isLeftCollapsed = leftCollapsedOverride ?? isMobileViewport;
+  const setIsLeftCollapsed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setLeftCollapsedOverride((prev) => {
+        const current = prev ?? isMobileViewport;
+        return typeof next === 'function' ? next(current) : next;
+      });
+    },
+    [isMobileViewport],
+  );
   const [isRightCollapsed, setIsRightCollapsed] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
   const [isImportExpanded, setIsImportExpanded] = useState(false);
@@ -717,7 +740,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
       setIsRightCollapsed(next);
       return next;
     });
-  }, []);
+  }, [setIsLeftCollapsed]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -766,7 +789,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleZenMode, isSearchOpen, selectedId]);
+  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed]);
 
   useEffect(() => {
     if (!isImporting) return;
@@ -837,7 +860,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
         });
       });
     });
-  }, []);
+  }, [setIsLeftCollapsed]);
 
   const [copiedLatex, setCopiedLatex] = useState(false);
 
@@ -1638,8 +1661,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                 v{paperVersion} · {evidenceNodes.length} nodes
               </Badge>
               <span
-                className="import-compact-notice text-xs text-muted-foreground/80 truncate hidden md:inline"
+                className="import-compact-notice text-xs text-muted-foreground/80 truncate hidden xl:inline"
                 aria-live="polite"
+                title={importNotice}
               >
                 · {importNotice}
               </span>
@@ -2315,10 +2339,10 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                       </div>
                     ) : null}
 
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold">
-                          {m.mappingId}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-semibold truncate" title={m.mappingId}>
+                          {shortEntityId(m.mappingId)}
                         </span>
                         <Badge
                           variant={
@@ -2393,26 +2417,26 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     ) : null}
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-muted/20 p-3 rounded-lg border border-border/40 font-mono">
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-muted-foreground block font-sans text-[11px] mb-1">
-                          PRODUCER PORT:
+                          Producer port
                         </span>
-                        <p className="font-semibold text-foreground">
-                          {m.producer.equation} · {m.producer.symbol}
+                        <p className="font-semibold text-foreground truncate" title={`${m.producer.equation} · ${m.producer.symbol}`}>
+                          {shortEntityId(m.producer.equation)} · {m.producer.symbol}
                         </p>
-                        <p className="text-muted-foreground text-[11px] mt-0.5">
+                        <p className="text-muted-foreground text-[11px] mt-0.5 truncate">
                           Domain: {m.producer.domain} | Shape:{' '}
                           {m.producer.shape}
                         </p>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <span className="text-muted-foreground block font-sans text-[11px] mb-1">
-                          CONSUMER PORT:
+                          Consumer port
                         </span>
-                        <p className="font-semibold text-foreground">
-                          {m.consumer.equation} · {m.consumer.symbol}
+                        <p className="font-semibold text-foreground truncate" title={`${m.consumer.equation} · ${m.consumer.symbol}`}>
+                          {shortEntityId(m.consumer.equation)} · {m.consumer.symbol}
                         </p>
-                        <p className="text-muted-foreground text-[11px] mt-0.5">
+                        <p className="text-muted-foreground text-[11px] mt-0.5 truncate">
                           Domain: {m.consumer.domain} | Shape:{' '}
                           {m.consumer.shape}
                         </p>
@@ -2443,7 +2467,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                           <span className="text-[11px] text-amber-600 dark:text-amber-400 ml-2">
                             Unresolved:
                           </span>
-                          {m.unresolved.map((u) => (
+                          {m.unresolved.slice(0, 3).map((u) => (
                             <Badge
                               key={u}
                               variant="outline"
@@ -2452,6 +2476,24 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                               {u}
                             </Badge>
                           ))}
+                          {m.unresolved.length > 3 ? (
+                            <details className="inline-flex flex-wrap items-center gap-1">
+                              <summary className="cursor-pointer list-none text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                +{m.unresolved.length - 3} more
+                              </summary>
+                              <span className="inline-flex flex-wrap gap-1 mt-1 w-full">
+                                {m.unresolved.slice(3).map((u) => (
+                                  <Badge
+                                    key={u}
+                                    variant="outline"
+                                    className="text-[10px] font-mono border-amber-500/40 text-amber-600 dark:text-amber-400"
+                                  >
+                                    {u}
+                                  </Badge>
+                                ))}
+                              </span>
+                            </details>
+                          ) : null}
                         </>
                       ) : null}
                     </div>
@@ -2730,7 +2772,14 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                   )}
                 </div>
                 {inspector.sourceText ? (
-                  <p className="source-context-text">{inspector.sourceText}</p>
+                  inspector.sourceText.length > 160 ? (
+                    <details className="source-context-details">
+                      <summary>Source excerpt ({inspector.sourceText.length} chars)</summary>
+                      <p className="source-context-text">{inspector.sourceText}</p>
+                    </details>
+                  ) : (
+                    <p className="source-context-text">{inspector.sourceText}</p>
+                  )
                 ) : null}
               </section>
 

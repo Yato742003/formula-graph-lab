@@ -362,7 +362,7 @@ export default function ResearchStagePage({
                       ) : null}
                       {savedSpecs.map((item) => (
                         <option key={item.specId} value={item.specId}>
-                          v{item.version} · {item.task}
+                          v{item.version} · {item.task.length > 54 ? `${item.task.slice(0, 54)}…` : item.task} (#{item.specId.slice(-6)})
                         </option>
                       ))}
                     </select>
@@ -392,7 +392,7 @@ export default function ResearchStagePage({
                         <option value="">Choose a frozen ProblemSpec…</option>
                         {savedSpecs.map((item) => (
                           <option key={item.specId} value={item.specId}>
-                            v{item.version} · {item.task}
+                            v{item.version} · {item.task.length > 54 ? `${item.task.slice(0, 54)}…` : item.task} (#{item.specId.slice(-6)})
                           </option>
                         ))}
                       </select>

@@ -123,37 +123,235 @@ _SPACING_COMMANDS = {
     "qquad",
     "displaystyle",
     " ",
-    "left",
-    "right",
-    "big",
-    "Big",
-    "bigg",
-    "Bigg",
-    "bigl",
-    "bigr",
-    "Bigl",
-    "Bigr",
-    "biggl",
-    "biggr",
-    "Biggl",
-    "Biggr",
+    # TeX layout/style switches carry no mathematical value.
+    "textstyle",
+    "scriptstyle",
+    "scriptscriptstyle",
+    "limits",
+    "nolimits",
+    "notag",
+    "nonumber",
+    "allowbreak",
+    "shoveleft",
+    "shoveright",
+    "mathstrut",
+    "strut",
+    "enskip",
+    "enspace",
+    "thinspace",
+    "medspace",
+    "thickspace",
+    "negthinspace",
+    "hfill",
+    "bf",
+    "rm",
+    "it",
+    "sf",
+    "tt",
+    "cal",
+    "sl",
+    "sc",
+    "em",
+    "normalfont",
+    "tiny",
+    "scriptsize",
+    "footnotesize",
+    "small",
+    "normalsize",
+    "large",
+    "Large",
+    "LARGE",
+    "huge",
+    "Huge",
+    # Math-class wrappers are transparent: the braced group that follows is parsed as-is.
+    "mathop",
+    "mathbin",
+    "mathrel",
+    "mathord",
+    "mathrlap",
+    "mathllap",
+    "mathclap",
+    "mathopen",
+    "mathclose",
+    "mathpunct",
+    "mathinner",
 }
+_DELIMITER_SIZE_COMMANDS = frozenset(
+    {
+        "left",
+        "right",
+        "big",
+        "Big",
+        "bigg",
+        "Bigg",
+        "bigl",
+        "bigr",
+        "Bigl",
+        "Bigr",
+        "biggl",
+        "biggr",
+        "Biggl",
+        "Biggr",
+    }
+)
+_DIMENSION_MACROS = frozenset({"mkern", "mskip", "kern", "hskip", "vskip"})
+_LAYOUT_ARG_MACROS = frozenset(
+    {
+        "hspace",
+        "vspace",
+        "phantom",
+        "hphantom",
+        "vphantom",
+        "tag",
+        "label",
+        "ref",
+        "eqref",
+        "makebox",
+        "framebox",
+    }
+)
 _OPERATOR_COMMANDS = {"cdot": "*", "times": "times", "div": "/"}
+# Every non-arithmetic relation/operator below becomes a ``relation`` node (never ``add`` or
+# ``multiply``) so SymPy and E-Graph fail closed instead of collapsing \otimes, \circ, \pm ...
 _RELATION_COMMANDS = {
     "coloneqq": "coloneqq",
-    "in": "in",
+    "coloneq": "coloneqq",
+    "eqqcolon": "eqqcolon",
+    "triangleq": "triangleq",
+    "doteq": "doteq",
+    "equiv": "equiv",
+    "approx": "approx",
+    "simeq": "simeq",
+    "cong": "cong",
+    "propto": "propto",
+    "asymp": "asymp",
     "sim": "sim",
     "neq": "neq",
     "ne": "neq",
     "leq": "leq",
     "le": "leq",
+    "leqslant": "leq",
     "geq": "geq",
     "ge": "geq",
+    "geqslant": "geq",
+    "ll": "ll",
+    "gg": "gg",
+    "prec": "prec",
+    "succ": "succ",
+    "preceq": "preceq",
+    "preccurlyeq": "preceq",
+    "succeq": "succeq",
+    "succcurlyeq": "succeq",
+    "lesssim": "lesssim",
+    "gtrsim": "gtrsim",
+    "in": "in",
+    "notin": "notin",
+    "ni": "ni",
+    "owns": "ni",
+    "subset": "subset",
+    "subseteq": "subseteq",
+    "supset": "supset",
+    "supseteq": "supseteq",
+    "nsubseteq": "nsubseteq",
     "cup": "cup",
     "cap": "cap",
+    "setminus": "setminus",
+    "pm": "pm",
+    "mp": "mp",
+    "oplus": "oplus",
+    "ominus": "ominus",
+    "otimes": "otimes",
+    "odot": "odot",
+    "oslash": "oslash",
+    "circ": "circ",
+    "star": "star",
+    "ast": "ast",
+    "bullet": "bullet",
+    "diamond": "diamond",
+    "wr": "wr",
+    "to": "to",
+    "rightarrow": "to",
+    "longrightarrow": "to",
+    "mapsto": "mapsto",
+    "longmapsto": "mapsto",
+    "leftarrow": "leftarrow",
+    "longleftarrow": "leftarrow",
+    "leftrightarrow": "leftrightarrow",
+    "longleftrightarrow": "leftrightarrow",
+    "Rightarrow": "implies",
+    "Longrightarrow": "implies",
+    "implies": "implies",
+    "Leftarrow": "impliedby",
+    "Leftrightarrow": "iff",
+    "iff": "iff",
     "lor": "or",
     "land": "and",
+    "vee": "vee",
+    "wedge": "wedge",
 }
+_UNARY_COMMANDS = {"neg": "neg", "lnot": "neg"}
+_UNARY_RELATION_OPS = frozenset({"pm", "mp", "neg"})
+_INFIX_BINDING: dict[str, tuple[int, int]] = {
+    "or": (0, 1),
+    "and": (1, 2),
+    "=": (3, 4),
+    "<": (3, 4),
+    ">": (3, 4),
+    "|": (4, 5),
+    "||": (4, 5),
+    ":": (15, 16),
+    "+": (10, 11),
+    "-": (10, 11),
+    "*": (20, 21),
+    "times": (20, 21),
+    "/": (20, 21),
+}
+for _op in ("vee", "to", "mapsto", "leftarrow", "leftrightarrow", "implies", "impliedby", "iff"):
+    _INFIX_BINDING[_op] = (0, 1)
+_INFIX_BINDING["wedge"] = (1, 2)
+for _op in (
+    "in",
+    "notin",
+    "ni",
+    "sim",
+    "subset",
+    "subseteq",
+    "supset",
+    "supseteq",
+    "nsubseteq",
+):
+    _INFIX_BINDING[_op] = (2, 3)
+for _op in (
+    "coloneqq",
+    "eqqcolon",
+    "triangleq",
+    "doteq",
+    "equiv",
+    "approx",
+    "simeq",
+    "cong",
+    "propto",
+    "asymp",
+    "neq",
+    "leq",
+    "geq",
+    "ll",
+    "gg",
+    "prec",
+    "succ",
+    "preceq",
+    "succeq",
+    "lesssim",
+    "gtrsim",
+):
+    _INFIX_BINDING[_op] = (3, 4)
+for _op in ("cup", "cap", "setminus", "pm", "mp", "oplus", "ominus"):
+    _INFIX_BINDING[_op] = (10, 11)
+for _op in ("otimes", "odot", "oslash", "circ", "star", "ast", "bullet", "diamond", "wr"):
+    _INFIX_BINDING[_op] = (20, 21)
+_TOP_LEVEL_RELATION_VALUES = frozenset(
+    k for k, (bp, _) in _INFIX_BINDING.items() if bp <= 3
+)
 _FUNCTION_COMMANDS = {
     "sin",
     "cos",
@@ -169,34 +367,156 @@ _FUNCTION_COMMANDS = {
     "softmax",
     "det",
     "tr",
+    "sup",
+    "inf",
+    "lim",
+    "limsup",
+    "liminf",
+    "Pr",
+    "Tr",
+    "deg",
+    "dim",
+    "ker",
+    "rank",
+    "diag",
+    "sgn",
+    "argmin",
+    "argmax",
 }
 _UNARY_ARG_FUNCTIONS = frozenset(
     {"sin", "cos", "tan", "sinh", "cosh", "tanh", "exp", "log", "ln"}
 )
+_BINDER_COMMANDS = frozenset({"sum", "prod", "int", "iint", "iiint", "oint"})
+_ACCENT_COMMANDS = frozenset(
+    {
+        "hat",
+        "widehat",
+        "tilde",
+        "widetilde",
+        "bar",
+        "overline",
+        "underline",
+        "dot",
+        "ddot",
+        "mathring",
+        "underbrace",
+        "overbrace",
+    }
+)
+_STYLE_COMMANDS = {
+    "mathbf": "bold",
+    "boldsymbol": "bold",
+    "bm": "bold",
+    "vec": "vector",
+    "mathcal": "calligraphy",
+    "mathbb": "blackboard",
+    "mathit": "italic",
+    "mathsf": "sans",
+    "msf": "sans",
+    "mathtt": "mono",
+    "mathfrak": "fraktur",
+    "mathscr": "script",
+    "textbf": "bold",
+    "textit": "italic",
+    "textrm": "roman",
+    "texttt": "mono",
+}
 _STRUCTURAL_COMMANDS = {
     "frac",
     "sqrt",
-    "sum",
-    "prod",
-    "int",
     "operatorname",
     "mathrm",
     "text",
-    "mathbf",
-    "boldsymbol",
-    "bm",
-    "vec",
-    "mathcal",
-    "mathbb",
-    "widehat",
+    "bra",
+    "ket",
+    "braket",
+    "overset",
+    "underset",
+    "stackrel",
+    *_BINDER_COMMANDS,
 }
-_UNSUPPORTED_ACCENTS = {"widetilde", "overline", "underline", "check", "breve"}
+_COMMAND_TOKENS = _STRUCTURAL_COMMANDS | _ACCENT_COMMANDS | frozenset(_STYLE_COMMANDS)
+_UNSUPPORTED_ACCENTS = {"check", "breve", "acute", "grave"}
+_SCRIPT_MARKERS = frozenset(
+    {
+        "*",
+        "+",
+        "-",
+        "dagger",
+        "ddagger",
+        "perp",
+        "parallel",
+        "star",
+        "ast",
+        "circ",
+        "pm",
+        "mp",
+        "bullet",
+        "prime",
+        "top",
+        "to",
+        "leftarrow",
+        "leftrightarrow",
+        "mapsto",
+    }
+)
+_EXPRESSION_END_KINDS = frozenset(
+    {"eof", "row_sep", "end_cases", "end_align", "qualifier"}
+)
+_QUALIFIER_PHRASES = {
+    "where": "where",
+    "in": "in",
+    "on": "on",
+    "at": "at",
+    "as": "as",
+    "with": "with",
+    "over": "over",
+    "for all": "for_all",
+    "for any": "for_all",
+    "for every": "for_all",
+    "for each": "for_all",
+    "for some": "exists",
+    "such that": "such_that",
+    "subject to": "subject_to",
+    "s.t.": "subject_to",
+    "st": "subject_to",
+    "a.e.": "a_e",
+    "i.i.d.": "iid",
+    "w.p.": "wp",
+}
+_TOP_LEVEL_CONNECTOR_PHRASES = {
+    "and": "and",
+    "or": "or",
+    "if": "if",
+    "when": "when",
+    "for": "for",
+}
+_ALIGNMENT_ENVS = frozenset(
+    {
+        "aligned",
+        "align",
+        "align*",
+        "split",
+        "gathered",
+        "gather",
+        "gather*",
+        "multline",
+        "multline*",
+        "eqnarray",
+        "eqnarray*",
+    }
+)
+_CASES_ENVS = frozenset({"cases", "dcases", "cases*"})
 _TEXT_IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}\Z")
 _INLINE_CASE_CONDITION_RE = re.compile(r"^\s*(if|for|when)\s+\$([^$]+)\$\s*\Z")
 _CASE_LEADING_KEYWORDS = frozenset({"if", "for", "when"})
 _CASE_DEFAULT_KEYWORDS = frozenset({"else", "otherwise"})
 _DOMAIN_SPACE_NAMES = frozenset({"R", "Z", "C", "N"})
 _CONSTANTS = {"pi", "infty", "infinity", "ellipsis"}
+_MAX_TOKENIZE_DEPTH = 16
+_CLOSING_ENDINGS = ("}", ")", "]", r"\rfloor", r"\rceil", r"\|", r"\rangle", r"\rVert")
+_TRAILING_SPACING_RE = re.compile(r"\\(?:[,;:!]|quad|qquad)\s*\Z")
+_DIMENSION_RE = re.compile(r"\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*[A-Za-z]{1,4}")
 
 
 def parse_formula(source: str, source_format: FormulaFormat = "latex") -> ParsedFormula:
@@ -222,20 +542,205 @@ def parse_formula(source: str, source_format: FormulaFormat = "latex") -> Parsed
     )
 
 
-def _tokenize_latex(source: str) -> list[_Token]:
+def _skip_ws(text: str, pos: int) -> int:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _skip_balanced(text: str, pos: int) -> int:
+    """Return index just after the ``{...}`` group starting at ``pos`` (or -1)."""
+    if pos >= len(text) or text[pos] != "{":
+        return -1
+    depth = 0
+    index = pos
+    while index < len(text):
+        character = text[index]
+        if character == "\\":
+            index += 2
+            continue
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return -1
+
+
+def _skip_layout_macro(text: str, index: int, command: str, start: int) -> int:
+    if command in _DIMENSION_MACROS:
+        match = _DIMENSION_RE.match(text, index)
+        if match is None:
+            raise FormulaParseError(
+                "MALFORMED_COMMAND",
+                f"Layout command \\{command} requires a dimension.",
+                start,
+            )
+        return match.end()
+    pos = index
+    if pos < len(text) and text[pos] == "*":
+        pos += 1
+    for _ in range(2):
+        probe = _skip_ws(text, pos)
+        if probe < len(text) and text[probe] == "[":
+            close = text.find("]", probe)
+            if close < 0:
+                raise FormulaParseError(
+                    "MALFORMED_COMMAND",
+                    f"Layout command \\{command} has an unclosed option.",
+                    start,
+                )
+            pos = close + 1
+        else:
+            break
+    end = _skip_balanced(text, _skip_ws(text, pos))
+    if end < 0:
+        raise FormulaParseError(
+            "MALFORMED_COMMAND",
+            f"Layout command \\{command} requires a braced argument.",
+            start,
+        )
+    return end
+
+
+def _nesting_depth(tokens: list[_Token]) -> int:
+    depth = 0
+    for token in tokens:
+        if token.kind != "delimiter":
+            continue
+        if token.value in {"{", "(", "[", "\\langle", "\\lfloor", "\\lceil"}:
+            depth += 1
+        elif token.value in {"}", ")", "]", "\\rangle", "\\rfloor", "\\rceil"}:
+            depth -= 1
+    return depth
+
+
+def _try_consume_named_env(text: str, index: int, names: frozenset[str]) -> int | None:
+    """Match ``{name}`` immediately following ``\\begin`` or ``\\end``."""
+    pos = _skip_ws(text, index)
+    if pos >= len(text) or text[pos] != "{":
+        return None
+    end = text.find("}", pos)
+    if end < 0 or text[pos + 1 : end].strip() not in names:
+        return None
+    return end + 1
+
+
+def _try_consume_qualifier_text(
+    text: str,
+    index: int,
+    start: int,
+    tokens: list[_Token],
+    cases_depth: int,
+) -> tuple[_Token | None, int] | None:
+    """Closed allowlist of universal math connectors (never arbitrary prose)."""
+    pos = _skip_ws(text, index)
+    end = _skip_balanced(text, pos)
+    if end < 0:
+        return None
+    content = text[pos + 1 : end - 1]
+    if not content.strip():
+        return (None, end)
+    # Strip \ref/\eqref cross-refs inside qualifier wrappers such as s.t. (\ref{...}).
+    cleaned = re.sub(r"\\(?:eq)?ref\{[^{}]*\}", "", content)
+    cleaned = re.sub(r"\\(?: |,|;|!)", " ", cleaned)
+    if "\\" in cleaned or "$" in cleaned or "{" in cleaned:
+        return None
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    phrase = re.sub(r"\s+", " ", cleaned.strip()).lower()
+    if not phrase:
+        return (None, end)
+    if phrase in {"const", "const."}:
+        return (_Token("identifier", "const", start), end)
+    kind = _QUALIFIER_PHRASES.get(phrase) or _QUALIFIER_PHRASES.get(phrase.rstrip("."))
+    if kind is None and cases_depth == 0:
+        kind = _TOP_LEVEL_CONNECTOR_PHRASES.get(phrase)
+    # Keep subscript labels like x_{\text{in}} or leading \text{where} untouched.
+    if kind is None or _nesting_depth(tokens) != 0 or not tokens:
+        return None
+    if tokens[-1].value in {"_", "^"}:
+        return None
+    return (_Token("qualifier", kind, start), end)
+
+
+def _finalize_tokens(tokens: list[_Token], text: str) -> list[_Token]:
+    kept: list[_Token] = []
+    idx = 0
+    while idx < len(tokens):
+        token = tokens[idx]
+        # Unwrap braced single relation operators like `{\,\succ\,}` or `{\,\succcurlyeq\,}`.
+        if (
+            token.kind == "delimiter"
+            and token.value == "{"
+            and idx + 2 < len(tokens)
+            and tokens[idx + 1].kind == "operator"
+            and tokens[idx + 1].value in _TOP_LEVEL_RELATION_VALUES
+            and tokens[idx + 2].kind == "delimiter"
+            and tokens[idx + 2].value == "}"
+            and (not kept or kept[-1].value not in {"_", "^"})
+        ):
+            kept.append(tokens[idx + 1])
+            idx += 3
+            continue
+        if token.kind == "punct":
+            following = tokens[idx + 1] if idx + 1 < len(tokens) else None
+            if following is None or following.kind in {
+                "row_sep",
+                "end_align",
+                "end_cases",
+                "qualifier",
+            }:
+                idx += 1
+                continue
+            raise FormulaParseError(
+                "UNSUPPORTED_TOKEN",
+                f"Unsupported formula token {token.value!r}.",
+                token.position,
+            )
+        kept.append(token)
+        idx += 1
+    if kept and kept[-1].kind == "operator" and kept[-1].value in {",", ";"}:
+        before = text[: kept[-1].position].rstrip()
+        has_top_relation = False
+        depth = 0
+        for tok in kept[:-1]:
+            if tok.kind == "delimiter":
+                if tok.value in {"{", "(", "["}:
+                    depth += 1
+                elif tok.value in {"}", ")", "]"}:
+                    depth -= 1
+            elif depth == 0 and tok.kind == "operator" and tok.value in _TOP_LEVEL_RELATION_VALUES:
+                has_top_relation = True
+                break
+        if (
+            kept[-1].value == ";"
+            or before.endswith(_CLOSING_ENDINGS)
+            or _TRAILING_SPACING_RE.search(before)
+            or has_top_relation
+        ):
+            kept.pop()
+    return kept
+
+
+def _tokenize_latex(source: str, _depth: int = 0) -> list[_Token]:
+    if _depth > _MAX_TOKENIZE_DEPTH:
+        raise FormulaParseError("AST_TOO_DEEP", "The formula nesting limit was exceeded.")
     text = source.strip()
     # ponytail: ignore one terminal period/comma after a closing delimiter,
-    # ceiling: other trailing prose punctuation remains unsupported,
+    # ceiling: remaining terminal punctuation is normalized in _finalize_tokens,
     # upgrade: a supported paper corpus requires more terminal punctuation.
     if len(text) > 1 and text[-1] in ".,":
         prefix = text[:-1].rstrip()
-        if prefix.endswith(("}", ")", "]", r"\rfloor", r"\rceil", r"\|")):
+        if prefix.endswith(_CLOSING_ENDINGS):
             text = prefix
     for left, right in (("\\[", "\\]"), ("$$", "$$"), ("$", "$")):
         if text.startswith(left) and text.endswith(right) and len(text) >= len(left) + len(right):
             text = text[len(left) : len(text) - len(right)].strip()
             break
     tokens: list[_Token] = []
+    cases_depth = 0
     index = 0
     while index < len(text):
         character = text[index]
@@ -258,33 +763,108 @@ def _tokenize_latex(source: str) -> list[_Token]:
                 index += 1
             if command in _SPACING_COMMANDS:
                 continue
+            if command in _DELIMITER_SIZE_COMMANDS:
+                # \left. / \right. / \big. ... are invisible TeX null delimiters.
+                probe = _skip_ws(text, index)
+                if probe < len(text) and text[probe] == ".":
+                    index = probe + 1
+                continue
             if command == "\\":
+                # Skip optional line-spacing argument like \\[2.0pt] or \\[-3mm].
+                probe = _skip_ws(text, index)
+                if probe < len(text) and text[probe] == "[":
+                    close = text.find("]", probe)
+                    if close >= 0 and close - probe <= 24:
+                        index = close + 1
                 tokens.append(_Token("row_sep", "\\\\", start))
                 continue
-            if command == "|":
+            if command in {"|", "lVert", "rVert", "Vert"}:
                 tokens.append(_Token("delimiter", "\\|", start))
                 continue
-            if command in {"dots", "ldots", "cdots"}:
+            if command == "{":
+                tokens.append(_Token("delimiter", "{", start))
+                continue
+            if command == "}":
+                tokens.append(_Token("delimiter", "}", start))
+                continue
+            if command in {"vert", "lvert", "rvert", "mid"}:
+                tokens.append(_Token("operator", "|", start))
+                continue
+            if command in {"langle", "rangle"}:
+                tokens.append(_Token("delimiter", f"\\{command}", start))
+                continue
+            if command in {"dots", "ldots", "cdots", "vdots", "ddots"}:
                 tokens.append(_Token("identifier", "ellipsis", start))
                 continue
             if command in {"lfloor", "rfloor", "lceil", "rceil"}:
                 tokens.append(_Token("delimiter", f"\\{command}", start))
                 continue
-            if command == "text":
+            if command in {"text", "mbox"}:
                 inline = _try_consume_inline_case_text(text, index, start)
                 if inline is not None:
                     inline_tokens, index = inline
                     tokens.extend(inline_tokens)
                     continue
-                tokens.append(_Token("command", command, start))
+                qualifier = _try_consume_qualifier_text(text, index, start, tokens, cases_depth)
+                if qualifier is not None:
+                    qualifier_token, index = qualifier
+                    if qualifier_token is not None:
+                        tokens.append(qualifier_token)
+                    continue
+                tokens.append(_Token("command", "text", start))
+                continue
+            if command in _LAYOUT_ARG_MACROS or command in _DIMENSION_MACROS:
+                index = _skip_layout_macro(text, index, command, start)
+                continue
+            if command == "mathchoice":
+                groups: list[str] = []
+                pos = index
+                for _ in range(4):
+                    pos = _skip_ws(text, pos)
+                    group_end = _skip_balanced(text, pos)
+                    if group_end < 0:
+                        raise FormulaParseError(
+                            "MALFORMED_COMMAND",
+                            "\\mathchoice requires four braced groups.",
+                            start,
+                        )
+                    groups.append(text[pos + 1 : group_end - 1])
+                    pos = group_end
+                index = pos
+                inner_tokens = _tokenize_latex(groups[0], _depth + 1)[:-1]
+                if len(inner_tokens) > 1:
+                    inner_tokens = [
+                        _Token("delimiter", "{", start),
+                        *inner_tokens,
+                        _Token("delimiter", "}", start),
+                    ]
+                tokens.extend(inner_tokens)
+                continue
+            if command == "operatorname" and index < len(text) and text[index] == "*":
+                index += 1
+            if (
+                command in {"forall", "exists"}
+                and tokens
+                and _nesting_depth(tokens) == 0
+                and tokens[-1].value not in {"_", "^"}
+            ):
+                tokens.append(
+                    _Token(
+                        "qualifier",
+                        "for_all" if command == "forall" else "exists",
+                        start,
+                    )
+                )
                 continue
             if command in _OPERATOR_COMMANDS:
                 tokens.append(_Token("operator", _OPERATOR_COMMANDS[command], start))
             elif command in _RELATION_COMMANDS:
                 tokens.append(_Token("operator", _RELATION_COMMANDS[command], start))
+            elif command in _UNARY_COMMANDS:
+                tokens.append(_Token("operator", _UNARY_COMMANDS[command], start))
             elif command in _FUNCTION_COMMANDS:
                 tokens.append(_Token("function", command, start))
-            elif command in _STRUCTURAL_COMMANDS:
+            elif command in _COMMAND_TOKENS:
                 tokens.append(_Token("command", command, start))
             elif command in _UNSUPPORTED_ACCENTS:
                 raise FormulaParseError(
@@ -299,8 +879,12 @@ def _tokenize_latex(source: str) -> list[_Token]:
                     start,
                 )
             elif command in {"begin", "end"}:
-                env = _try_consume_cases_env(text, index)
+                env = _try_consume_named_env(text, index, _CASES_ENVS)
                 if env is not None:
+                    if command == "begin":
+                        cases_depth += 1
+                    else:
+                        cases_depth = max(0, cases_depth - 1)
                     tokens.append(
                         _Token(
                             "begin_cases" if command == "begin" else "end_cases",
@@ -309,6 +893,17 @@ def _tokenize_latex(source: str) -> list[_Token]:
                         )
                     )
                     index = env
+                    continue
+                align = _try_consume_named_env(text, index, _ALIGNMENT_ENVS)
+                if align is not None:
+                    tokens.append(
+                        _Token(
+                            "begin_align" if command == "begin" else "end_align",
+                            "align",
+                            start,
+                        )
+                    )
+                    index = align
                     continue
                 raise FormulaParseError(
                     "UNSUPPORTED_ENVIRONMENT",
@@ -339,6 +934,14 @@ def _tokenize_latex(source: str) -> list[_Token]:
             tokens.append(_Token("number", text[index:end], index))
             index = end
             continue
+        if (
+            character == "s"
+            and text.startswith("s.t.", index)
+            and (index == 0 or not text[index - 1].isalpha())
+        ):
+            tokens.append(_Token("qualifier", "subject_to", index))
+            index += 4
+            continue
         if character.isalpha() or ord(character) > 127:
             end = index + 1
             while end < len(text) and (text[end].isalnum() or ord(text[end]) > 127):
@@ -357,6 +960,26 @@ def _tokenize_latex(source: str) -> list[_Token]:
             tokens.append(_Token("col_sep", "&", index))
             index += 1
             continue
+        if text.startswith(":=", index):
+            tokens.append(_Token("operator", "coloneqq", index))
+            index += 2
+            continue
+        if text.startswith("=:", index):
+            tokens.append(_Token("operator", "eqqcolon", index))
+            index += 2
+            continue
+        if text.startswith("||", index):
+            tokens.append(_Token("operator", "||", index))
+            index += 2
+            continue
+        if character == "'":
+            tokens.append(_Token("prime", "'", index))
+            index += 1
+            continue
+        if character == ".":
+            tokens.append(_Token("punct", ".", index))
+            index += 1
+            continue
         if character in "{}()[]_^+-*/=,;:|<>":
             kind = "operator" if character in "^_+-*/=,;:|<>" else "delimiter"
             tokens.append(_Token(kind, character, index))
@@ -367,18 +990,9 @@ def _tokenize_latex(source: str) -> list[_Token]:
             f"Unsupported formula token {character!r}.",
             index,
         )
+    tokens = _finalize_tokens(tokens, text)
     tokens.append(_Token("eof", "", len(text)))
     return tokens
-
-
-def _try_consume_cases_env(text: str, index: int) -> int | None:
-    """Match ``{cases}`` immediately following ``\\begin`` or ``\\end``."""
-    pos = index
-    while pos < len(text) and text[pos].isspace():
-        pos += 1
-    if text.startswith("{cases}", pos):
-        return pos + len("{cases}")
-    return None
 
 
 def _try_consume_inline_case_text(
@@ -387,9 +1001,7 @@ def _try_consume_inline_case_text(
     start: int,
 ) -> tuple[list[_Token], int] | None:
     """Allow ``\\text{if $<math>$}`` condition wrappers without allowing general prose."""
-    pos = index
-    while pos < len(text) and text[pos].isspace():
-        pos += 1
+    pos = _skip_ws(text, index)
     if pos >= len(text) or text[pos] != "{":
         return None
     depth = 1
@@ -421,6 +1033,7 @@ class _FormulaParser:
         self.node_count = 0
         self.depth = 0
         self._in_case_condition = False
+        self._in_align = False
 
     @property
     def current(self) -> _Token:
@@ -433,12 +1046,41 @@ class _FormulaParser:
             and self.tokens[self.index + 4].kind != "eof"
         ):
             self.index += 4
-        expressions = [self._expression(0, frozenset())]
-        while self.current.value == "," and self.index + 1 < len(self.tokens):
-            if self.tokens[self.index + 1].kind == "eof":
+        expressions = [self._parse_top_level_item()]
+        while self.current.value in {",", ";"} or self.current.kind in {"row_sep", "qualifier"}:
+            if self.current.kind == "qualifier":
+                expressions[-1] = self._attach_qualifiers(expressions[-1], frozenset())
+                continue
+            if self.current.kind == "row_sep":
+                self._advance()
+                if self.current.kind == "eof":
+                    break
+                if self.current.kind == "qualifier":
+                    expressions[-1] = self._attach_qualifiers(expressions[-1], frozenset())
+                    continue
+                if (
+                    self.current.kind == "operator"
+                    and self.current.value in _INFIX_BINDING
+                    and self.current.value not in {"|", "||"}
+                ):
+                    op = self._advance().value
+                    rhs = self._parse_qualified_expression(frozenset())
+                    expressions[-1] = self._infix(op, expressions[-1], rhs)
+                else:
+                    expressions.append(self._parse_top_level_item())
+                continue
+            # Comma or semicolon separator
+            if self.index + 1 >= len(self.tokens) or self.tokens[self.index + 1].kind == "eof":
                 break
             self._advance()
-            expressions.append(self._expression(0, frozenset()))
+            if self.current.kind == "row_sep":
+                self._advance()
+                if self.current.kind == "eof":
+                    break
+            if self.current.kind == "qualifier":
+                expressions[-1] = self._attach_qualifiers(expressions[-1], frozenset())
+                continue
+            expressions.append(self._parse_top_level_item())
         if self.current.kind != "eof":
             raise FormulaParseError(
                 "TRAILING_INPUT",
@@ -448,6 +1090,40 @@ class _FormulaParser:
         return expressions[0] if len(expressions) == 1 else self._node(
             "sequence", children=tuple(expressions),
         )
+
+    def _parse_top_level_item(self) -> AstNode:
+        # Handle continuation lines extracted from multi-line align environments (e.g. `= ...`).
+        if (
+            self.current.kind == "operator"
+            and (
+                self.current.value in _TOP_LEVEL_RELATION_VALUES
+                or self.current.value in {"times", "*"}
+            )
+        ):
+            op = self._advance().value
+            if self.current.kind == "row_sep":
+                self._advance()
+            rhs = self._expression(0, frozenset())
+            node = self._node("relation", value=f"continuation_{op}", children=(rhs,))
+            return self._attach_qualifiers(node, frozenset())
+        return self._parse_qualified_expression(frozenset())
+
+    def _attach_qualifiers(self, node: AstNode, stops: frozenset[str]) -> AstNode:
+        while self.current.kind == "qualifier":
+            q_kind = self._advance().value
+            if (
+                self.current.kind in {"eof", "row_sep", "end_align", "end_cases", "qualifier"}
+                or self.current.value in {",", ";"}
+                or self.current.value in stops
+            ):
+                node = self._node("relation", value=q_kind, children=(node,))
+            else:
+                q_body = self._expression(0, stops)
+                node = self._node("relation", value=q_kind, children=(node, q_body))
+        return node
+
+    def _parse_qualified_expression(self, stops: frozenset[str]) -> AstNode:
+        return self._attach_qualifiers(self._expression(0, stops), stops)
 
     def _node(
         self,
@@ -461,16 +1137,152 @@ class _FormulaParser:
             raise FormulaParseError("AST_TOO_LARGE", "The formula AST exceeds its node limit.")
         return AstNode(kind, value, children, attributes)
 
+    def _apply_prime(self, left: AstNode) -> AstNode:
+        if left.kind == "symbol" and left.value:
+            return replace(left, value=f"{left.value}'")
+        if (
+            left.kind == "subscript"
+            and left.children
+            and left.children[0].kind == "symbol"
+            and left.children[0].value
+        ):
+            base = replace(left.children[0], value=f"{left.children[0].value}'")
+            return replace(left, children=(base, *left.children[1:]))
+        if left.kind == "style" and len(left.children) == 1:
+            return replace(left, children=(self._apply_prime(left.children[0]),))
+        if left.kind == "accent" and len(left.children) == 1:
+            return replace(left, children=(self._apply_prime(left.children[0]),))
+        return self._node(
+            "power",
+            children=(left, self._node("symbol", "prime", attributes=(("role", "marker"),))),
+        )
+
+    def _peek_infix_overset(self) -> bool:
+        if self.current.kind != "command" or self.current.value not in {"overset", "stackrel"}:
+            return False
+        pos = self.index + 1
+        # Skip first braced group {top}
+        if pos >= len(self.tokens) or self.tokens[pos].value != "{":
+            return False
+        depth = 0
+        while pos < len(self.tokens):
+            if self.tokens[pos].value == "{":
+                depth += 1
+            elif self.tokens[pos].value == "}":
+                depth -= 1
+                if depth == 0:
+                    pos += 1
+                    break
+            pos += 1
+        else:
+            return False
+        if pos >= len(self.tokens):
+            return False
+        if self.tokens[pos].value == "{":
+            if pos + 2 < len(self.tokens) and self.tokens[pos + 2].value == "}":
+                rel_tok = self.tokens[pos + 1]
+                return rel_tok.kind == "operator" and rel_tok.value in _TOP_LEVEL_RELATION_VALUES
+            return False
+        rel_tok = self.tokens[pos]
+        return rel_tok.kind == "operator" and rel_tok.value in _TOP_LEVEL_RELATION_VALUES
+
+    def _has_matching_rangle_ahead(self) -> bool:
+        """Return True if an unmatched ``\\rangle`` closes the current ``\\langle`` at depth 0."""
+        depth = 0
+        pos = self.index
+        while pos < len(self.tokens):
+            tok = self.tokens[pos]
+            if tok.kind in {"eof", "row_sep", "end_align", "end_cases"}:
+                return False
+            if tok.value in {"(", "{", "[", "\\langle"}:
+                depth += 1
+            elif tok.value in {")", "}", "]"}:
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif tok.value == "\\rangle":
+                if depth == 0:
+                    return True
+                depth -= 1
+            pos += 1
+        return False
+
+    def _is_infix_norm_divergence(self, stops: frozenset[str]) -> bool:
+        """True only when ``\\|`` is a KL-divergence bar inside ``(...)``, never a norm pair."""
+        if self.current.value != "\\|" or ")" not in stops:
+            return False
+        depth = 0
+        pos = self.index + 1
+        while pos < len(self.tokens):
+            tok = self.tokens[pos]
+            if tok.kind == "eof":
+                return False
+            if tok.value in {"(", "{", "["}:
+                depth += 1
+            elif tok.value in {")", "}", "]"}:
+                if depth == 0:
+                    return tok.value == ")"
+                depth -= 1
+            elif depth == 0 and tok.value == "\\|":
+                # A second \| at the same depth means this \| opens a norm \|x\|, not D(p \| q).
+                return False
+            pos += 1
+        return False
+
+    def _is_ket_ahead(self) -> bool:
+        """Return True if a leading ``|`` at ``self.index`` closes with ``\\rangle`` (Dirac ket)."""
+        if self.current.value != "|":
+            return False
+        depth = 0
+        pos = self.index + 1
+        while pos < len(self.tokens):
+            tok = self.tokens[pos]
+            if tok.kind in {"eof", "row_sep", "end_align", "end_cases"}:
+                return False
+            if tok.value in {"(", "{", "[", "\\langle"}:
+                depth += 1
+            elif tok.value in {")", "}", "]"}:
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif tok.value == "\\rangle":
+                if depth == 0:
+                    return True
+                depth -= 1
+            elif depth == 0 and tok.value == "|":
+                return False
+            pos += 1
+        return False
+
     def _expression(self, minimum_binding: int, stops: frozenset[str]) -> AstNode:
         self.depth += 1
         if self.depth > MAX_PARSE_DEPTH:
             raise FormulaParseError("AST_TOO_DEEP", "The formula nesting limit was exceeded.")
         try:
+            while self._in_align and self.current.kind == "col_sep":
+                self._advance()
             left = self._prefix()
             while (
                 self.current.value not in stops
-                and self.current.kind not in {"eof", "row_sep", "col_sep", "end_cases"}
+                and self.current.kind not in _EXPRESSION_END_KINDS
+                and (self._in_align or self.current.kind != "col_sep")
             ):
+                if self._in_align and self.current.kind == "col_sep":
+                    self._advance()
+                    continue
+                if self.current.kind == "prime":
+                    self._advance()
+                    left = self._apply_prime(left)
+                    continue
+                # Staggered tensor indices: T^{a}{}_{b} -> attach script to left.
+                if (
+                    self.current.value == "{"
+                    and self.index + 2 < len(self.tokens)
+                    and self.tokens[self.index + 1].value == "}"
+                    and self.tokens[self.index + 2].value in {"_", "^"}
+                ):
+                    self.index += 2
+                    continue
                 if self.current.value in {"_", "^"}:
                     operator = self._advance().value
                     right = self._script_argument()
@@ -479,25 +1291,14 @@ class _FormulaParser:
                         left = self._node("call", children=(left, argument, right))
                         continue
                     if operator == "^" and right.kind == "symbol" and right.value == "prime":
-                        if left.kind == "symbol" and left.value:
-                            left = replace(left, value=f"{left.value}'")
-                            continue
-                        if (
-                            left.kind == "subscript"
-                            and left.children
-                            and left.children[0].kind == "symbol"
-                            and left.children[0].value
-                        ):
-                            base = replace(left.children[0], value=f"{left.children[0].value}'")
-                            left = replace(left, children=(base, *left.children[1:]))
-                            continue
-                    attributes = (
-                        (("operation", "transpose"),)
-                        if operator == "^"
-                        and right.kind == "symbol"
-                        and right.value in {"T", "top"}
-                        else ()
-                    )
+                        left = self._apply_prime(left)
+                        continue
+                    attributes: tuple[tuple[str, str], ...] = ()
+                    if operator == "^" and right.kind == "symbol":
+                        if right.value in {"T", "top"}:
+                            attributes = (("operation", "transpose"),)
+                        elif right.value in {"dagger", "*", "star", "ast"}:
+                            attributes = (("operation", "adjoint"),)
                     left = self._node(
                         "subscript" if operator == "_" else "power",
                         children=(left, right),
@@ -522,6 +1323,22 @@ class _FormulaParser:
                     arg = self._prefix()
                     left = self._node("call", children=(left, arg))
                     continue
+                if self._peek_infix_overset():
+                    if minimum_binding > 3:
+                        break
+                    self._advance()
+                    top = self._required_group()
+                    if self.current.value == "{":
+                        self._advance()
+                        rel_val = self._advance().value
+                        self._expect("}")
+                    else:
+                        rel_val = self._advance().value
+                    right = self._expression(4, stops)
+                    left = self._node(
+                        "relation", value=f"overset_{rel_val}", children=(left, right, top)
+                    )
+                    continue
                 if self._in_case_condition:
                     logic_op = self._peek_text_logic_op()
                     if logic_op is not None:
@@ -532,54 +1349,49 @@ class _FormulaParser:
                         right = self._expression(right_binding, stops)
                         left = self._infix(logic_op, left, right)
                         continue
+                # Evaluation bar: f(x)|_{x=0}
+                if (
+                    self.current.value == "|"
+                    and "|" not in stops
+                    and self.index + 1 < len(self.tokens)
+                    and self.tokens[self.index + 1].value in {"_", "^"}
+                ):
+                    self._advance()
+                    self._advance()
+                    bound = self._script_argument()
+                    if self.current.value in {"_", "^"}:
+                        self._advance()
+                        upper = self._script_argument()
+                        bound = self._node("sequence", children=(bound, upper))
+                    left = self._node("relation", value="eval_at", children=(left, bound))
+                    continue
+                # Adjacent Dirac ket multiplication: a |\Psi\rangle
+                if (
+                    self.current.value == "|"
+                    and "|" not in stops
+                    and self._is_ket_ahead()
+                ):
+                    if minimum_binding > 20:
+                        break
+                    right = self._expression(21, stops)
+                    left = self._associative("multiply", left, right)
+                    continue
+                # Infix \| as KL divergence separator ONLY inside D_KL(q \| p), never norm \|x\|.
+                if self.current.value == "\\|" and self._is_infix_norm_divergence(stops):
+                    if minimum_binding > 4:
+                        break
+                    self._advance()
+                    right = self._expression(5, stops)
+                    left = self._node("relation", value="divergence", children=(left, right))
+                    continue
                 explicit = self.current.value
-                if explicit in {
-                    "or",
-                    "and",
-                    "=",
-                    "coloneqq",
-                    "in",
-                    "sim",
-                    "neq",
-                    "leq",
-                    "geq",
-                    "<",
-                    ">",
-                    "|",
-                    "cup",
-                    "cap",
-                    ":",
-                    "+",
-                    "-",
-                    "*",
-                    "times",
-                    "/",
-                }:
-                    left_binding, right_binding = {
-                        "or": (0, 1),
-                        "and": (1, 2),
-                        "in": (2, 3),
-                        "sim": (2, 3),
-                        "=": (3, 4),
-                        "coloneqq": (3, 4),
-                        "neq": (3, 4),
-                        "leq": (3, 4),
-                        "geq": (3, 4),
-                        "<": (3, 4),
-                        ">": (3, 4),
-                        "|": (4, 5),
-                        "cup": (10, 11),
-                        "cap": (10, 11),
-                        "+": (10, 11),
-                        "-": (10, 11),
-                        ":": (15, 16),
-                        "*": (20, 21),
-                        "times": (20, 21),
-                        "/": (20, 21),
-                    }[explicit]
+                if self.current.kind == "operator" and explicit in _INFIX_BINDING:
+                    left_binding, right_binding = _INFIX_BINDING[explicit]
                     if left_binding < minimum_binding:
                         break
                     self._advance()
+                    if self.current.kind == "row_sep" and not self._in_case_condition:
+                        self._advance()
                     right = self._expression(right_binding, stops)
                     left = self._infix(explicit, left, right)
                     continue
@@ -602,6 +1414,21 @@ class _FormulaParser:
             return self._node("symbol", token.value, attributes=(("role", token.kind),))
         if token.value == "-":
             return self._node("negate", children=(self._expression(25, frozenset()),))
+        if token.value == "+":
+            return self._expression(25, frozenset())
+        # Standalone argument placeholder: j(\cdot, u), \|\cdot\|, t_{\ast, QHD}
+        if (
+            token.kind == "operator"
+            and token.value in {"*", "ast", "star", "bullet"}
+            and self.current.value in {",", ";", ")", "}", "]", "\\|", "||", "\\rangle", "|"}
+        ):
+            return self._node("symbol", "placeholder", attributes=(("role", "marker"),))
+        if token.kind == "operator" and token.value in _UNARY_RELATION_OPS:
+            return self._node(
+                "relation",
+                value=f"unary_{token.value}",
+                children=(self._expression(25, frozenset()),),
+            )
         if token.value == "<":
             return self._node(
                 "relation", value="lt", children=(self._expression(25, frozenset()),),
@@ -613,9 +1440,48 @@ class _FormulaParser:
             self._expect("\\|")
             fn = self._node("symbol", "norm", attributes=(("role", "function"),))
             return self._node("call", children=(fn, inner))
+        if token.value == "||":
+            inner = self._expression(0, frozenset({"||"}))
+            self._expect("||")
+            fn = self._node("symbol", "norm", attributes=(("role", "function"),))
+            return self._node("call", children=(fn, inner))
+        if token.value == "\\langle":
+            parts = [self._expression(0, frozenset({"\\rangle", ",", "|"}))]
+            while self.current.value in {",", "|"}:
+                sep = self._advance().value
+                if self.current.value == "\\rangle":
+                    break
+                # Dirac bra closed by `|` when followed by another bra, subscript, operator, or end.
+                if sep == "|" and (
+                    self.current.value in {"\\langle", "_", "^", ")", "}", "]", ",", ";"}
+                    or self.current.kind in _EXPRESSION_END_KINDS
+                    or (
+                        self.current.kind == "operator"
+                        and self.current.value in _TOP_LEVEL_RELATION_VALUES
+                    )
+                    or not self._has_matching_rangle_ahead()
+                ):
+                    fn = self._node("symbol", "bra", attributes=(("role", "function"),))
+                    return self._node("call", children=(fn, *parts))
+                parts.append(self._expression(0, frozenset({"\\rangle", ",", "|"})))
+            self._expect("\\rangle")
+            fn = self._node("symbol", "angle_bracket", attributes=(("role", "function"),))
+            return self._node("call", children=(fn, *parts))
         if token.value == "|":
-            inner = self._expression(0, frozenset({"|"}))
+            parts = [self._expression(0, frozenset({"|", "\\rangle", ","}))]
+            while self.current.value == ",":
+                self._advance()
+                parts.append(self._expression(0, frozenset({"|", "\\rangle", ","})))
+            if self.current.value == "\\rangle":
+                self._advance()
+                fn = self._node("symbol", "ket", attributes=(("role", "function"),))
+                return self._node("call", children=(fn, *parts))
             self._expect("|")
+            inner = (
+                parts[0]
+                if len(parts) == 1
+                else self._node("sequence", children=tuple(parts))
+            )
             fn = self._node("symbol", "abs", attributes=(("role", "function"),))
             return self._node("call", children=(fn, inner))
         if token.value == "\\lfloor":
@@ -641,11 +1507,78 @@ class _FormulaParser:
             return self._node("call", children=(fn, inner))
         if token.kind == "begin_cases":
             return self._parse_cases(token.position)
+        if token.kind == "begin_align":
+            return self._parse_align(token.position)
         if token.kind == "command":
             return self._command(token)
         raise FormulaParseError(
             "EXPECTED_EXPRESSION", "Expected a formula expression.", token.position
         )
+
+    def _parse_align(self, position: int) -> AstNode:
+        prev_align = self._in_align
+        self._in_align = True
+        rows: list[AstNode] = []
+        try:
+            while self.current.kind != "end_align":
+                if self.current.kind == "eof":
+                    raise FormulaParseError(
+                        "UNCLOSED_ENVIRONMENT",
+                        "Expected \\end{...} to close alignment environment.",
+                        position,
+                    )
+                while self.current.kind == "col_sep":
+                    self._advance()
+                if self.current.kind == "row_sep":
+                    self._advance()
+                    continue
+                if self.current.kind == "end_align":
+                    break
+                # Continuation lines like `&= ...` or `&+ ...` fold onto the previous row.
+                if (
+                    rows
+                    and self.current.kind == "operator"
+                    and self.current.value in _INFIX_BINDING
+                    and self.current.value not in {"|", "||"}
+                ):
+                    op = self._advance().value
+                    rhs = self._parse_qualified_expression(frozenset())
+                    rows[-1] = self._infix(op, rows[-1], rhs)
+                else:
+                    row_expr = self._parse_top_level_item()
+                    while self.current.value in {",", ";"}:
+                        if self.tokens[self.index + 1].kind in {"row_sep", "end_align", "eof"}:
+                            self._advance()
+                            break
+                        self._advance()
+                        extra = self._parse_top_level_item()
+                        row_expr = (
+                            self._node("sequence", children=(*row_expr.children, extra))
+                            if row_expr.kind == "sequence"
+                            else self._node("sequence", children=(row_expr, extra))
+                        )
+                    rows.append(row_expr)
+                if self.current.value in {",", ";"}:
+                    self._advance()
+                if self.current.kind == "row_sep":
+                    self._advance()
+                    continue
+                if self.current.kind != "end_align":
+                    raise FormulaParseError(
+                        "EXPECTED_EXPRESSION",
+                        "Expected row separator or \\end{...} inside alignment environment.",
+                        self.current.position,
+                    )
+            if not rows:
+                raise FormulaParseError(
+                    "EMPTY_GROUP",
+                    "Empty alignment environments are not supported.",
+                    position,
+                )
+            self._advance()  # consume end_align
+            return rows[0] if len(rows) == 1 else self._node("sequence", children=tuple(rows))
+        finally:
+            self._in_align = prev_align
 
     def _peek_text_word(self) -> str | None:
         if (
@@ -685,6 +1618,8 @@ class _FormulaParser:
                     "symbol", "otherwise", attributes=(("role", "condition"),),
                 )
             branches.append(self._node("case", children=(value, condition)))
+            if self.current.value in {",", ";"}:
+                self._advance()
             if self.current.kind == "row_sep":
                 self._advance()
                 if self.current.kind == "end_cases":
@@ -735,14 +1670,31 @@ class _FormulaParser:
     def _command(self, token: _Token) -> AstNode:
         command = token.value
         if command == "frac":
-            numerator = self._required_group()
-            denominator = self._required_group()
+            numerator = (
+                self._script_argument()
+                if self.current.value == "{" or self.current.kind in {"number", "identifier"}
+                else self._required_group()
+            )
+            denominator = (
+                self._script_argument()
+                if self.current.value == "{" or self.current.kind in {"number", "identifier"}
+                else self._required_group()
+            )
             return self._node("divide", children=(numerator, denominator))
         if command == "sqrt":
-            argument = self._required_group()
+            if self.current.value == "[":
+                self._advance()
+                degree = self._expression(0, frozenset({"]"}))
+                self._expect("]")
+                argument = self._required_group()
+                one = self._node("number", "1")
+                return self._node(
+                    "power", children=(argument, self._node("divide", children=(one, degree))),
+                )
+            argument = self._script_argument()
             function = self._node("symbol", "sqrt", attributes=(("role", "function"),))
             return self._node("call", children=(function, argument))
-        if command in {"sum", "prod", "int"}:
+        if command in _BINDER_COMMANDS:
             return self._binder(command)
         if command in {"operatorname", "mathrm"}:
             name = self._required_group_text()
@@ -756,19 +1708,31 @@ class _FormulaParser:
             name = self._required_group_identifier(token.position)
             role = "function" if name in _FUNCTION_COMMANDS else "identifier"
             return self._node("symbol", name, attributes=(("role", role),))
-        if command == "widehat":
-            child = self._required_group()
-            return self._node("accent", value="widehat", children=(child,))
-        if command in {"mathbf", "boldsymbol", "bm", "vec", "mathcal", "mathbb"}:
-            child = self._required_group()
-            style = {
-                "mathbf": "bold",
-                "boldsymbol": "bold",
-                "bm": "bold",
-                "vec": "vector",
-                "mathcal": "calligraphy",
-                "mathbb": "blackboard",
-            }[command]
+        if command in _ACCENT_COMMANDS:
+            child = self._script_argument()
+            return self._node("accent", value=command, children=(child,))
+        if command in {"bra", "ket"}:
+            arg = self._required_group()
+            fn = self._node("symbol", command, attributes=(("role", "function"),))
+            return self._node("call", children=(fn, arg))
+        if command == "braket":
+            first = self._required_group()
+            args: list[AstNode] = [first]
+            if self.current.value == "{":
+                args.append(self._required_group())
+            fn = self._node("symbol", "braket", attributes=(("role", "function"),))
+            return self._node("call", children=(fn, *args))
+        if command in {"overset", "stackrel"}:
+            top = self._required_group()
+            base = self._script_argument()
+            return self._node("power", children=(base, top))
+        if command == "underset":
+            sub = self._required_group()
+            base = self._script_argument()
+            return self._node("subscript", children=(base, sub))
+        if command in _STYLE_COMMANDS:
+            child = self._script_argument()
+            style = _STYLE_COMMANDS[command]
             if child.kind == "symbol":
                 return replace(child, attributes=((*child.attributes, ("style", style))))
             return self._node("style", children=(child,), attributes=(("style", style),))
@@ -796,7 +1760,9 @@ class _FormulaParser:
         body = self._expression(11, frozenset({",", ")", "}", "]"}))
         children = tuple(child for child in (lower, upper, body) if child is not None)
         attributes = (("binder", binder),) if binder else ()
-        kind: NodeKind = {"sum": "sum", "prod": "product", "int": "integral"}[command]
+        kind: NodeKind = (
+            "sum" if command == "sum" else "product" if command == "prod" else "integral"
+        )
         return self._node(kind, children=children, attributes=attributes)
 
     def _call(self, function: AstNode) -> AstNode:
@@ -890,22 +1856,50 @@ class _FormulaParser:
                 depth -= 1
             else:
                 parts.append(tok)
-        if (
-            len(parts) != 1
-            or parts[0].kind not in {"identifier", "function"}
-            or not _TEXT_IDENTIFIER_RE.fullmatch(parts[0].value)
-        ):
+        # Rejoin uppercase abbreviations split by tokenizer (e.g. \text{EE}, \text{ADM}, \text{KL})
+        # ONLY when the tokens are strictly contiguous (no whitespace between them).
+        joined: str | None = None
+        if parts and all(tok.kind in {"identifier", "function"} for tok in parts):
+            contiguous = all(
+                parts[i].position == parts[i - 1].position + len(parts[i - 1].value)
+                for i in range(1, len(parts))
+            )
+            if contiguous:
+                joined = "".join(tok.value for tok in parts)
+        if joined is None or not _TEXT_IDENTIFIER_RE.fullmatch(joined):
             raise FormulaParseError(
                 "UNSUPPORTED_TEXT",
                 "Multi-word or formatted text inside \\text{...} is outside the parser subset.",
                 position,
             )
-        return parts[0].value
+        return joined
 
     def _script_argument(self) -> AstNode:
         if self.current.value == "{":
+            # Allow standalone marker scripts like ^{*}, ^{+}, ^{-}, ^{\dagger}, ^{\star}.
+            if (
+                self.index + 2 < len(self.tokens)
+                and self.tokens[self.index + 2].value == "}"
+                and self.tokens[self.index + 1].value in _SCRIPT_MARKERS
+            ):
+                marker = self.tokens[self.index + 1].value
+                self.index += 3
+                return self._node("symbol", marker, attributes=(("role", "marker"),))
+            if (
+                self.index + 2 < len(self.tokens)
+                and self.tokens[self.index + 2].value == "}"
+                and self.tokens[self.index + 1].kind == "prime"
+            ):
+                self.index += 3
+                return self._node("symbol", "prime", attributes=(("role", "marker"),))
             self._advance()
             return self._group("{")
+        if self.current.value in _SCRIPT_MARKERS:
+            marker = self._advance().value
+            return self._node("symbol", marker, attributes=(("role", "marker"),))
+        if self.current.kind == "prime":
+            self._advance()
+            return self._node("symbol", "prime", attributes=(("role", "marker"),))
         return self._prefix()
 
     def _infix(self, operator: str, left: AstNode, right: AstNode) -> AstNode:
@@ -926,17 +1920,19 @@ class _FormulaParser:
             return self._node("multiply", value="times", children=tuple(children))
         if operator == "/":
             return self._node("divide", children=(left, right))
-        if operator in {"coloneqq", "in", "sim", "neq", "leq", "geq", "cup", "cap", "or", "and"}:
-            return self._node("relation", value=operator, children=(left, right))
+        if operator == "=":
+            return self._node("equals", children=(left, right))
         if operator == "<":
             return self._node("relation", value="lt", children=(left, right))
         if operator == ">":
             return self._node("relation", value="gt", children=(left, right))
         if operator == "|":
             return self._node("relation", value="conditional", children=(left, right))
+        if operator == "||":
+            return self._node("relation", value="divergence", children=(left, right))
         if operator == ":":
             return self._node("relation", value="slice", children=(left, right))
-        return self._node("equals", children=(left, right))
+        return self._node("relation", value=operator, children=(left, right))
 
     def _associative(
         self,
@@ -970,11 +1966,13 @@ class _FormulaParser:
             "function",
             "command",
             "begin_cases",
+            "begin_align",
         } or token.value in {
             "(",
             "{",
             "[",
             "\\|",
+            "\\langle",
             "\\lfloor",
             "\\lceil",
         }
@@ -1140,12 +2138,12 @@ def _analyze_symbols(
                 visit(base, scope)
             visit(index, scope, "index")
             return
-        if node.kind == "power" and node.attribute("operation") == "transpose":
+        if node.kind == "power" and node.attribute("operation") in {"transpose", "adjoint"}:
             if node.children:
                 visit(node.children[0], scope, context)
             return
         if node.kind == "symbol" and node.value:
-            if node.value in _CONSTANTS or node.attribute("role") == "condition":
+            if node.value in _CONSTANTS or node.attribute("role") in {"condition", "marker"}:
                 return
             if context == "function":
                 collect(ParsedSymbol(node.value, "function", style=node.attribute("style")))

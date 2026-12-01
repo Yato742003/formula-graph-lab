@@ -206,22 +206,19 @@ export default function ResearchCreatePanel({
     >
       <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden font-medium text-foreground hover:text-primary transition-colors select-none flex flex-wrap items-center justify-between gap-2">
         <span className="sr-only">Create source-backed research records</span>
-        <span aria-hidden="true" className="inline-flex items-center gap-2">
-          <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-primary/10 text-primary">
+        <span className="inline-flex items-center gap-2 min-w-0">
+          <span aria-hidden="true" className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
             <Plus size={12} strokeWidth={2.5} />
           </span>
           <span className="font-semibold">Add evidence</span>
-          <span className="hidden sm:inline text-[11px] font-normal text-muted-foreground">
+          <span className="hidden sm:inline text-[11px] font-normal text-muted-foreground truncate">
             — Link papers, review symbol contracts, or map ports
           </span>
         </span>
-        <span
-          aria-hidden="true"
-          className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground"
-        >
+        <span className="inline-flex items-center gap-1 shrink-0 rounded-md border border-border/60 bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground">
           <span className="group-open:hidden">Open form</span>
           <span className="hidden group-open:inline">Hide form</span>
-          <ChevronDown size={12} className="transition-transform group-open:rotate-180" />
+          <ChevronDown size={12} aria-hidden="true" className="transition-transform group-open:rotate-180" />
         </span>
       </summary>
       <output className="block text-[11px] text-muted-foreground mt-1" aria-live="polite">

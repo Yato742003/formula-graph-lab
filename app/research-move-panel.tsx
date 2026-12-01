@@ -2231,7 +2231,7 @@ export default function ResearchMovePanel({
                   ) : null}
                   {eligibleProblems.map((problem) => (
                     <option key={problem.specId} value={problem.specId}>
-                      v{problem.version} · {problem.task}
+                      v{problem.version} · {problem.task.length > 54 ? `${problem.task.slice(0, 54)}…` : problem.task} (#{problem.specId.slice(-6)})
                     </option>
                   ))}
                 </select>
@@ -2302,16 +2302,12 @@ export default function ResearchMovePanel({
                     </code>
                   </div>
                   <p>
-                    Uses the reviewed ports{' '}
-                    <code>{selectedMapping.producer.symbol}</code> and{' '}
-                    <code>{selectedMapping.consumer.symbol}</code>. This bounded
-                    compile/check does not change source formulas or start a
-                    numerical or empirical run; results may remain unknown or
-                    conditional.
+                    Ports <code>{selectedMapping.producer.symbol}</code> &rarr;{' '}
+                    <code>{selectedMapping.consumer.symbol}</code> · does not change
+                    source formulas; results may remain conditional.
                   </p>
                   <p>
-                    Estimated cost: lightweight deterministic CPU checks only;
-                    no AI model, benchmark, or training compute.
+                    Cost: lightweight deterministic CPU checks only (no AI or training compute).
                   </p>
                 </section>
               ) : null}

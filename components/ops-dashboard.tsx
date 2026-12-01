@@ -500,7 +500,7 @@ export function OpsDashboard() {
           </p>
           <h1>Operations &amp; Health Dashboard</h1>
           <p>
-            Subsystem bounds, resource ceilings, rate limit enforcement, and stuck-job recovery.
+            Subsystem bounds, quotas, rate limits, and stuck-job recovery.
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -543,7 +543,7 @@ export function OpsDashboard() {
               <div style={{ fontSize: '11px', color: 'var(--muted-foreground)', overflowWrap: 'anywhere' }}>
                 Checked at {new Date(data.checked_at).toLocaleTimeString()}
                 {data.workspace_id && (
-                  <> &bull; Workspace: <code style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{data.workspace_id}</code></>
+                  <> &bull; Workspace: <code title={data.workspace_id} style={{ display: 'inline-block', maxWidth: 'min(220px, 55vw)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom' }}>{data.workspace_id}</code></>
                 )}
               </div>
             )}
@@ -574,7 +574,7 @@ export function OpsDashboard() {
             <div className="ops-metric-tile-val" style={{ color: isDegraded ? '#d97706' : '#059669' }}>
               {unavailable ? 'UNKNOWN' : isDegraded ? 'DEGRADED' : 'REPORTED'}
             </div>
-            <div className="ops-metric-tile-sub">Configuration is not a live execution check</div>
+            <div className="ops-metric-tile-sub">Config snapshot · not a live run</div>
           </div>
 
           <div className="ops-metric-tile">
@@ -748,7 +748,7 @@ export function OpsDashboard() {
               </span>
             </div>
             <p className="ops-card-desc">
-              Workspace job counters. Sweeping marks expired jobs failed; it does not rerun them.
+              Workspace job counters. Sweeping marks expired jobs failed without rerunning.
             </p>
 
             <div

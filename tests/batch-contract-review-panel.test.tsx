@@ -55,3 +55,11 @@ it('displays LaCASt context hints and applies them via Apply Context Hints butto
   expect(screen.getByDisplayValue('scalar')).toBe(screen.getByLabelText('category'));
   expect(screen.getByDisplayValue('positive')).toBe(screen.getByLabelText('domain'));
 });
+
+it('shows a clear unsupported-syntax notice and hides empty approval controls on HTTP 422', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({detail: 'Source equation could not be parsed.'}), {status: 422})));
+  render(<BatchContractReviewPanel equation="eq-422" />);
+  fireEvent.click(screen.getByText('Batch Review'));
+  expect(await screen.findByText(/outside the contract parser subset/i)).toBeTruthy();
+  expect(screen.queryByRole('button', {name: /Approve \d+ reviewed contracts/i})).toBeNull();
+});

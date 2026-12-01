@@ -588,10 +588,22 @@ class TestCanonicalHashFunction:
         assert {symbol.name for symbol in reverse_order.symbols} == {"Q'", "i"}
 
     def test_unsupported_accent_is_not_invented_as_a_free_symbol(self):
-        for source in (r"\widetilde{x}", r"\overline{x}"):
+        for source in (r"\check{x}", r"\breve{x}"):
             with pytest.raises(FormulaParseError) as error:
                 parse_formula(source)
             assert error.value.code == "UNSUPPORTED_ACCENT"
+        for cmd in ("widetilde", "overline", "underline", "hat", "tilde", "bar", "dot", "ddot"):
+            accented = parse_formula(rf"\{cmd}{{x}}")
+            plain = parse_formula("x")
+            assert accented.root.kind == "accent"
+            assert accented.root.value == cmd
+            assert accented.free_variables == (f"{cmd}(x)",)
+            assert cmd not in accented.free_variables
+            assert "x" not in accented.free_variables
+            assert accented.syntax_hash != plain.syntax_hash
+            with pytest.raises(FormulaParseError) as sym_err:
+                ast_to_sympy(accented.root)
+            assert sym_err.value.code == "SYMPY_UNSUPPORTED"
 
     def test_widehat_preserves_distinct_accented_identity_and_blocks_sympy_collapse(self):
         hat_d = parse_formula(r"\widehat{\mathbf{D}}")

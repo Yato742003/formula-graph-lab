@@ -501,6 +501,33 @@ def add_ast_to_egraph(
         if n.kind == "style" and len(n.children) == 1:
             return lower(n.children[0])
 
+        if n.kind == "accent" and n.value and len(n.children) == 1:
+            inner = n.children[0]
+            while inner.kind == "style" and len(inner.children) == 1:
+                inner = inner.children[0]
+            inner_name = inner.value if inner.kind == "symbol" and inner.value else None
+            if inner_name is None and inner.kind == "subscript" and inner.children:
+                sub_base = inner.children[0]
+                while sub_base.kind == "style" and len(sub_base.children) == 1:
+                    sub_base = sub_base.children[0]
+                if sub_base.kind == "symbol" and sub_base.value:
+                    idx_parts: list[str] = []
+                    if len(inner.children) >= 2:
+                        _index_names(inner.children[1], idx_parts)
+                    inner_name = (
+                        f"{sub_base.value}_{'_'.join(idx_parts)}"
+                        if idx_parts
+                        else sub_base.value
+                    )
+            if not inner_name:
+                raise EGraphUnsupported
+            # Never collapse accented symbols onto their unaccented base symbol.
+            accent_key = f"{n.value}({inner_name})"
+            return eg.add(
+                ENode("sym", value=f"__accent_{n.value}__{inner_name}"),
+                seed_data=_assumption_data(accent_key, symbol_assumptions),
+            )
+
         if n.kind == "negate" and len(n.children) == 1:
             return eg.add(ENode("neg", (lower(n.children[0]),)))
 
@@ -587,13 +614,13 @@ def add_ast_to_egraph(
                     raise EGraphUnsupported
             if not fname:
                 raise EGraphUnsupported
-            # Treat explicit non-function symbols like A(B + C) as juxtaposition multiplication
-            # when contracts establish fn is a matrix, vector, tensor, or scalar value.
+            # Treat explicit non-function symbols like A(B + C) or \tau(y_1 - y_0)
+            # as juxtaposition multiplication when contracts establish fn is a value.
             fn_spec = symbol_assumptions.get(fname) if symbol_assumptions else None
             if (
                 fname not in _BUILTIN_CALLS
                 and fn_spec is not None
-                and fn_spec.get("category") in {"scalar", "vector", "matrix", "tensor"}
+                and fn_spec.get("category") in {"scalar", "index", "vector", "matrix", "tensor"}
                 and len(n.children) == 2
             ):
                 return eg.add(ENode("mul", (lower(fn), lower(n.children[1]))))

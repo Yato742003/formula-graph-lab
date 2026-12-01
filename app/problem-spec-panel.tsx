@@ -134,7 +134,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
   const [refresh, setRefresh] = useState(0);
   const [historyNotice, setHistoryNotice] = useState('Loading saved specs…');
   const [notice, setNotice] = useState('Draft (unfrozen)');
-  const [readinessNotice, setReadinessNotice] = useState('Execution is unavailable in Phase 5A.');
+  const [readinessNotice, setReadinessNotice] = useState('Execution stays disabled until readiness checks pass.');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
@@ -817,7 +817,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                     <Badge variant="outline" className="text-[9px] py-0 h-4 border-primary/50 bg-primary/10 text-primary">Draft · CPU Pilot</Badge>
                   </div>
                   <p className="text-[11px] text-muted-foreground line-clamp-2">
-                    Recommended: registered Phase 5 synthetic feature-map protocol (CPU, float64)
+                    Recommended: registered CPU synthetic feature-map protocol (float64)
                   </p>
                 </button>
                 <button
@@ -895,7 +895,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                     value={family}
                     onChange={e => setFamily(e.target.value)}
                     placeholder="e.g. attention, spectral_geometry"
-                    className="mt-1 block w-full rounded-lg border border-border/70 bg-background px-3 py-2 text-sm shadow-xs focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-muted-foreground/70"
+                    className="mt-1 block h-9 w-full rounded-lg border border-border/70 bg-background px-3 py-1.5 text-sm shadow-xs focus:ring-1 focus:ring-primary focus:border-primary placeholder:text-muted-foreground/70"
                   />
                 </label>
 
@@ -906,7 +906,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                     name="dtype"
                     value={dtype}
                     onChange={e => setDtype(e.target.value)}
-                    className="mt-1 block w-full rounded-lg border border-border/70 bg-background px-3 py-2 text-sm shadow-xs focus:ring-1 focus:ring-primary focus:border-primary"
+                    className="mt-1 block h-9 w-full rounded-lg border border-border/70 bg-background px-3 py-1.5 text-sm shadow-xs focus:ring-1 focus:ring-primary focus:border-primary"
                   >
                     {['float32', 'float64', 'bfloat16'].map(value => <option key={value}>{value}</option>)}
                   </select>
@@ -1528,11 +1528,11 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                     : 'border-border/40 hover:bg-muted/40 text-foreground'
                 }`}
               >
-                <span className="truncate max-w-[70%]">
-                  {String(saved.definition.task)} · v{saved.version} · {saved.spec_id}
+                <span className="truncate flex-1 min-w-0" title={`${String(saved.definition.task)} · v${saved.version} · ${saved.spec_id}`}>
+                  {String(saved.definition.task)} · v{saved.version}
                 </span>
-                <span className="text-[10px] text-muted-foreground shrink-0 font-mono">
-                  {saved.spec_id.slice(-8)}
+                <span className="text-[10px] text-muted-foreground shrink-0 font-mono" title={saved.spec_id}>
+                  #{saved.spec_id.slice(-8)}
                 </span>
               </button>
             </li>

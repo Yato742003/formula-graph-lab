@@ -42,7 +42,13 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
       try {
         const response = await fetch('/api/contract-reviews/batch?equation_uuid=' + equation,
           {signal: controller.signal});
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          const errMsg = response.status === 422
+            ? 'Equation syntax is outside the contract parser subset — symbol contracts cannot be extracted for this formula.'
+            : 'Could not load symbol contracts.';
+          if (!controller.signal.aborted) { setRows([]); setNotice(errMsg); }
+          return;
+        }
         const data = await response.json() as {items: Entry[]};
         const next = data.items.map(({symbol, inferred, latest_review, context_hint, w3c_intent}) => {
           const approved = latest_review?.decision === 'accepted';
@@ -118,34 +124,36 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Batch Review</button>
     {open && <fieldset disabled={busy}>
       <legend>Symbol contracts</legend>
-      <div>{['Scalar reals','Positive scalars','Attention Q/K/V','Probability weights'].map(name =>
-        <button type="button" key={name} onClick={() => preset(name)}>{name}</button>)}
-        {hasContextHints && (
-          <button type="button" onClick={applyContextHints}>Apply Context Hints</button>
-        )}
-      </div>
-      {rows.map((row, i) => <fieldset key={row.symbol}><legend>
-        <label><input type="checkbox" checked={row.selected} onChange={e => update(i, {selected: e.target.checked})}/>
-          {row.symbol}</label> · {row.approved ? 'Reviewed' : 'Draft · ' + row.confidence.toFixed(2)}</legend>
-        {(row.contextHint || row.w3cIntent) && (
-          <div className="batch-review-hint">
-            {row.contextHint && (
-              <span>LaCASt: {row.contextHint.category ?? 'infer'}/{row.contextHint.domain ?? 'real'}
-                {row.contextHint.evidence_span ? ` — "${row.contextHint.evidence_span.slice(0, 72)}"` : ''}</span>
-            )}
-            {row.w3cIntent && <code>intent: {row.w3cIntent}</code>}
-          </div>
-        )}
-        {(['category','domain'] as const).map(field => <label key={field}>{field}
-          <select value={row.value[field]} onChange={e => update(i, {approved: false,
-            value: {...row.value, [field]: e.target.value}})}>
-            {Array.from(new Set([row.value[field], ...(field === 'category' ? categories : domains)])).map(v =>
-              <option key={v}>{v}</option>)}</select></label>)}
-        <label>Shape<input value={row.shape} onChange={e => update(i, {approved: false, shape: e.target.value})}/></label>
-      </fieldset>)}
-      <label>Rationale<input value={rationale} maxLength={500} onChange={e => setRationale(e.target.value)}/></label>
-      <button type="button" disabled={!count || count > 32 || rationale.trim().length < 3}
-        onClick={() => void approve()}>Approve {count} reviewed contracts</button>
+      {rows.length > 0 && <>
+        <div>{['Scalar reals','Positive scalars','Attention Q/K/V','Probability weights'].map(name =>
+          <button type="button" key={name} onClick={() => preset(name)}>{name}</button>)}
+          {hasContextHints && (
+            <button type="button" onClick={applyContextHints}>Apply Context Hints</button>
+          )}
+        </div>
+        {rows.map((row, i) => <fieldset key={row.symbol}><legend>
+          <label><input type="checkbox" checked={row.selected} onChange={e => update(i, {selected: e.target.checked})}/>
+            {row.symbol}</label> · {row.approved ? 'Reviewed' : 'Draft · ' + row.confidence.toFixed(2)}</legend>
+          {(row.contextHint || row.w3cIntent) && (
+            <div className="batch-review-hint">
+              {row.contextHint && (
+                <span>LaCASt: {row.contextHint.category ?? 'infer'}/{row.contextHint.domain ?? 'real'}
+                  {row.contextHint.evidence_span ? ` — "${row.contextHint.evidence_span.slice(0, 72)}"` : ''}</span>
+              )}
+              {row.w3cIntent && <code>intent: {row.w3cIntent}</code>}
+            </div>
+          )}
+          {(['category','domain'] as const).map(field => <label key={field}>{field}
+            <select value={row.value[field]} onChange={e => update(i, {approved: false,
+              value: {...row.value, [field]: e.target.value}})}>
+              {Array.from(new Set([row.value[field], ...(field === 'category' ? categories : domains)])).map(v =>
+                <option key={v}>{v}</option>)}</select></label>)}
+          <label>Shape<input value={row.shape} onChange={e => update(i, {approved: false, shape: e.target.value})}/></label>
+        </fieldset>)}
+        <label>Rationale<input value={rationale} maxLength={500} onChange={e => setRationale(e.target.value)}/></label>
+        <button type="button" disabled={!count || count > 32 || rationale.trim().length < 3}
+          onClick={() => void approve()}>Approve {count} reviewed contracts</button>
+      </>}
       <output>{notice}</output>
     </fieldset>}
   </section><QuickVerifyPanel equation={equation} onReview={() => {

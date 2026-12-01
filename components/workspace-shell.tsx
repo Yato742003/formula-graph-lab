@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -91,6 +91,24 @@ export function withContext(href: string, params: URLSearchParams) {
   const suffix = query.toString();
   const [path, anchor] = href.split('#');
   return `${path}${suffix ? `?${suffix}` : ''}${anchor ? `#${anchor}` : ''}`;
+}
+
+export function useIsMobileViewport(): boolean {
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+        return () => {};
+      }
+      const mql = window.matchMedia('(max-width: 768px)');
+      mql.addEventListener('change', onStoreChange);
+      return () => mql.removeEventListener('change', onStoreChange);
+    },
+    () =>
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 768px)').matches
+        : false,
+    () => false,
+  );
 }
 
 export function useWorkspaceLocation() {
@@ -373,7 +391,18 @@ export function WorkspaceShell({
   className?: string;
 }) {
   const { pathname, params } = useWorkspaceLocation();
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const isMobileViewport = useIsMobileViewport();
+  const [leftCollapsedOverride, setLeftCollapsedOverride] = useState<boolean | null>(null);
+  const leftCollapsed = leftCollapsedOverride ?? isMobileViewport;
+  const setLeftCollapsed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setLeftCollapsedOverride((prev) => {
+        const current = prev ?? isMobileViewport;
+        return typeof next === 'function' ? next(current) : next;
+      });
+    },
+    [isMobileViewport],
+  );
   const [rightCollapsed, setRightCollapsed] = useState(false);
   useWorkbenchStageShortcuts(params);
 
@@ -400,7 +429,7 @@ export function WorkspaceShell({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspector]);
+  }, [inspector, setLeftCollapsed]);
 
   const activeStage = RESEARCH_STAGES.find((s) => s.href === pathname);
   const breadcrumbLabel =
