@@ -605,18 +605,26 @@ def add_ast_to_egraph(
             return eg.add(ENode("sym", value=joined), seed_data=seed)
 
         if n.kind == "call" and n.children:
+            from app.formula_ast import compound_subscript_name
+
             fn = n.children[0]
-            fname = fn.value if fn.kind == "symbol" and fn.value else None
-            if not fname:
-                if fn.kind == "style" and len(fn.children) == 1 and fn.children[0].kind == "symbol":
-                    fname = fn.children[0].value
-                else:
-                    raise EGraphUnsupported
+            unwrapped_fn = fn
+            while unwrapped_fn.kind == "style" and len(unwrapped_fn.children) == 1:
+                unwrapped_fn = unwrapped_fn.children[0]
+            fname: str | None = None
+            fallback_base: str | None = None
+            if unwrapped_fn.kind == "symbol" and unwrapped_fn.value:
+                fname = unwrapped_fn.value
+            elif unwrapped_fn.kind == "subscript":
+                fname = compound_subscript_name(unwrapped_fn)
+                fallback_base = _base_matrix_name(unwrapped_fn)
             if not fname:
                 raise EGraphUnsupported
-            # Treat explicit non-function symbols like A(B + C) or \tau(y_1 - y_0)
+            # Treat explicit non-function symbols like A(B + C), a(a - 1), or T_d(x - y)
             # as juxtaposition multiplication when contracts establish fn is a value.
             fn_spec = symbol_assumptions.get(fname) if symbol_assumptions else None
+            if fn_spec is None and symbol_assumptions and fallback_base:
+                fn_spec = symbol_assumptions.get(fallback_base)
             if (
                 fname not in _BUILTIN_CALLS
                 and fn_spec is not None

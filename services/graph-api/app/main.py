@@ -172,14 +172,15 @@ from app.slt_opt import annotate_w3c_intent
 from app.symbol_contracts import (
     ContractReview,
     ReviewedContractValue,
-    apply_contract_reviews,
     assess_domain_obligations,
+    build_symbol_assumptions,
     contract_review_state_hash,
     discharge_domain_obligations_from_reviews,
     format_reviewed_assumptions,
     infer_contracts,
     infer_domain_obligations,
     infer_expression_shape,
+    resolve_contracts_with_reviews,
     summarize_domain_obligations,
 )
 from app.verification import (
@@ -755,20 +756,8 @@ def _assess_pair_domains(
         parsed_b = parse_formula(formula_b)
     except FormulaParseError:
         return "unsupported", [], []
-    inferred_a = infer_contracts(parsed_a)
-    inferred_b = infer_contracts(parsed_b)
-    names_a = {c.name for c in inferred_a}
-    names_b = {c.name for c in inferred_b}
-    contracts_a = apply_contract_reviews(
-        inferred_a,
-        [r for r in accepted_reviews if r.symbol_name in names_a],
-        scope=target_uuid,
-    )
-    contracts_b = apply_contract_reviews(
-        inferred_b,
-        [r for r in accepted_reviews if r.symbol_name in names_b],
-        scope=target_uuid,
-    )
+    contracts_a = resolve_contracts_with_reviews(parsed_a, accepted_reviews, scope=target_uuid)
+    contracts_b = resolve_contracts_with_reviews(parsed_b, accepted_reviews, scope=target_uuid)
     obs_a = infer_domain_obligations(contracts_a, parsed_a)
     obs_b = infer_domain_obligations(contracts_b, parsed_b)
     discharged_a = discharge_domain_obligations_from_reviews(
@@ -785,8 +774,14 @@ def _assess_pair_domains(
         {o.obligation_id: o for o in (*dom_a.obligations, *dom_b.obligations)}.values()
     )
     seen_a = {o.obligation_id for o in dom_a.obligations}
-    summaries = summarize_domain_obligations(dom_a) + [
-        item for item in summarize_domain_obligations(dom_b)
+    pair_assumptions = (
+        build_symbol_assumptions(accepted_reviews, scope=target_uuid)
+        if accepted_reviews
+        else None
+    )
+    summaries = summarize_domain_obligations(dom_a, symbol_assumptions=pair_assumptions) + [
+        item
+        for item in summarize_domain_obligations(dom_b, symbol_assumptions=pair_assumptions)
         if item["obligation_id"] not in seen_a
     ]
     return status, summaries, combined_obs

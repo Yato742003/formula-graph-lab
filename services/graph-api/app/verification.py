@@ -27,14 +27,14 @@ from app.security import worker_execution_limits
 from app.symbol_contracts import (
     ContractReview,
     SymbolContract,
-    apply_contract_reviews,
     assess_domain_obligations,
     build_symbol_assumptions,
+    collect_compound_subscript_coverage,
     discharge_domain_obligations_from_reviews,
     format_reviewed_assumptions,
-    infer_contracts,
     infer_domain_obligations,
     infer_expression_shape,
+    resolve_contracts_with_reviews,
 )
 
 CHECKER_VERSION = "symbolic-checker.v1"
@@ -201,11 +201,11 @@ def run_symbolic_check(
     reviews = list(contract_reviews)
     if reviews and not contract_review_scope:
         raise ValueError("A source equation scope is required for reviewed contracts.")
-    contracts_a = _apply_reviews_to_symbols(
-        infer_contracts(parsed_a), reviews, contract_review_scope,
+    contracts_a = resolve_contracts_with_reviews(
+        parsed_a, reviews, scope=contract_review_scope,
     )
-    contracts_b = _apply_reviews_to_symbols(
-        infer_contracts(parsed_b), reviews, contract_review_scope,
+    contracts_b = resolve_contracts_with_reviews(
+        parsed_b, reviews, scope=contract_review_scope,
     )
     _, errors_a = infer_expression_shape(contracts_a, parsed_a)
     _, errors_b = infer_expression_shape(contracts_b, parsed_b)
@@ -358,23 +358,22 @@ def _contracts_have_unknown_shape(contracts: list[object]) -> bool:
     )
 
 
-def _apply_reviews_to_symbols(
-    contracts: list[SymbolContract],
-    reviews: list[ContractReview],
-    scope: str | None,
-) -> list[SymbolContract]:
-    names = {contract.name for contract in contracts}
-    applicable = [review for review in reviews if review.symbol_name in names]
-    if not applicable:
-        return contracts
-    return apply_contract_reviews(contracts, applicable, scope=scope or "")
+
 
 
 def _has_missing_symbol_coverage(
     parsed: ParsedFormula, contracts: list[SymbolContract],
 ) -> bool:
     contract_names = {c.name for c in contracts}
-    return any(sym not in contract_names for sym in parsed.free_variables)
+    subscripts_by_base, bare_bases = collect_compound_subscript_coverage(parsed.root)
+    for sym in parsed.free_variables:
+        if sym in contract_names:
+            continue
+        subs = subscripts_by_base.get(sym)
+        if subs and sym not in bare_bases and subs.issubset(contract_names):
+            continue
+        return True
+    return False
 
 
 def _combined_domain_status(left: str, right: str) -> str:

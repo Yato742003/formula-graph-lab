@@ -2928,8 +2928,10 @@ def ast_to_sympy(
         if not node.children:
             raise FormulaParseError("SYMPY_UNSUPPORTED", "Function call with no children.")
         func_node = node.children[0]
+        unwrapped_fn = func_node
+        while unwrapped_fn.kind == "style" and len(unwrapped_fn.children) == 1:
+            unwrapped_fn = unwrapped_fn.children[0]
         args = [conv(c) for c in node.children[1:]]
-        name = func_node.value or "f"
         builtin = {
             "sin": sympy.sin,
             "cos": sympy.cos,
@@ -2945,11 +2947,34 @@ def ast_to_sympy(
             "det": sympy.Function("det"),
             "tr": sympy.Function("tr"),
         }
+        call_name: str | None = None
+        fallback_base: str | None = None
+        if unwrapped_fn.kind == "symbol" and unwrapped_fn.value:
+            call_name = unwrapped_fn.value
+        elif unwrapped_fn.kind == "subscript":
+            call_name = compound_subscript_name(unwrapped_fn)
+            fallback_base = _base_symbol_for_matrix_op(unwrapped_fn)
+        name = call_name or func_node.value or "f"
         fn = builtin.get(name)
         if fn is not None:
             if callable(fn) and not isinstance(fn, sympy.Function):
                 return fn(*args)
             return fn(*args)
+        # Contract-aware implicit multiplication: ONLY when an explicit contract proves
+        # the callable symbol is a scalar/index/matrix/vector/tensor (never function/distribution)
+        # and there is a single parenthesized argument, e.g. a(a - 1), A(B + C), T_d(x - y).
+        if symbol_assumptions and len(args) == 1 and call_name:
+            fn_spec = symbol_assumptions.get(call_name)
+            if fn_spec is None and fallback_base:
+                fn_spec = symbol_assumptions.get(fallback_base)
+            if fn_spec is not None and fn_spec.get("category") in {
+                "scalar",
+                "index",
+                "vector",
+                "matrix",
+                "tensor",
+            }:
+                return conv(func_node) * args[0]
         if any(getattr(arg, "is_commutative", True) is False for arg in args):
             return _noncommutative_function(name)(*args)
         return sympy.Function(name)(*args)
@@ -3069,6 +3094,22 @@ def ast_to_sympy(
     raise FormulaParseError(
         "SYMPY_UNSUPPORTED", f"Cannot convert {node.kind!r} to SymPy.",
     )
+
+
+def compound_subscript_name(node: AstNode) -> str | None:
+    """Return canonical joined identifier (e.g. ``d_k``, ``d_model``) for a simple subscript."""
+    if node.kind != "subscript" or len(node.children) != 2:
+        return None
+    base = node.children[0]
+    while base.kind == "style" and len(base.children) == 1:
+        base = base.children[0]
+    if base.kind != "symbol" or not base.value:
+        return None
+    idx_parts: list[str] = []
+    _collect_index_names(node.children[1], idx_parts)
+    if not idx_parts:
+        return None
+    return f"{base.value}_{'_'.join(idx_parts)}"
 
 
 def _collect_index_names(node: AstNode, out: list[str]) -> None:

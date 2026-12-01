@@ -48,7 +48,6 @@ from app.symbol_contracts import (
     ReviewedContractValue,
     SymbolCategory,
     SymbolDomain,
-    apply_contract_reviews,
     assess_domain_obligations,
     build_symbol_assumptions,
     check_shape_compatibility,
@@ -58,6 +57,7 @@ from app.symbol_contracts import (
     infer_contracts,
     infer_domain_obligations,
     infer_expression_shape,
+    resolve_contracts_with_reviews,
     summarize_domain_obligations,
 )
 from app.tex_extractor import extract_tex
@@ -195,19 +195,6 @@ def _build_caller_reviews(
     return reviews
 
 
-def _apply_reviews_matching(
-    inferred_contracts: list,
-    reviews: list[ContractReview],
-    *,
-    scope: str,
-) -> list:
-    names = {c.name for c in inferred_contracts}
-    applicable = [r for r in reviews if r.symbol_name in names]
-    if not applicable:
-        return inferred_contracts
-    return apply_contract_reviews(inferred_contracts, applicable, scope=scope)
-
-
 def _combined_domain_status(statuses: list[str]) -> str:
     priority = ["contradictory", "unsupported", "unresolved", "conditional", "discharged"]
     if not statuses:
@@ -318,11 +305,10 @@ def _contract_presets_catalog() -> dict[str, object]:
         ],
         "domains": ["real", "positive", "non_negative", "complex", "integer"],
         "recognized_constraint_patterns": [
-            "x > 0 (positive)",
-            "x >= 0 (non_negative)",
-            "x != 0 (nonzero)",
-            "x != 1 (not_one)",
-            "x < 0 (negative)",
+            "x > 0, x >= 0, x < 0, x != 0, x != 1",
+            "x > c, x >= c, x < c, x <= c (arbitrary rational thresholds, e.g. a > 1)",
+            "c1 < x < c2, c1 < x <= c2, x \\in (c1, c2] (bounded intervals, e.g. 0 < p < 1)",
+            "x > y, x >= y, x != y (two-variable linear relational constraints)",
         ],
         "presets": [
             {
@@ -636,8 +622,7 @@ def create_mcp_server(
                 hint="Read resource fgl://schema/contract-presets for valid contract fields.",
                 response_format=response_format,
             )
-        inferred = infer_contracts(parsed)
-        resolved = _apply_reviews_matching(inferred, reviews, scope=scope)
+        resolved = resolve_contracts_with_reviews(parsed, reviews, scope=scope)
         result_shape, shape_errors = infer_expression_shape(resolved, parsed)
         explicit_errors = check_shape_compatibility(resolved, parsed)
         obligations = infer_domain_obligations(resolved, parsed)
@@ -665,7 +650,9 @@ def create_mcp_server(
                 for err in shape_errors
             ],
             "domain_status": assessment.status,
-            "domain_obligations": summarize_domain_obligations(assessment),
+            "domain_obligations": summarize_domain_obligations(
+                assessment, symbol_assumptions=symbol_assumptions,
+            ),
             "applied_assumptions": applied_assumptions,
             "sympy_assumptions": symbol_assumptions,
         }
@@ -872,17 +859,20 @@ def create_mcp_server(
                     ast_node_count(p_lhs.root) <= MAX_CHECK_AST_NODES
                     and ast_node_count(p_rhs.root) <= MAX_CHECK_AST_NODES
                 ):
-                    c_lhs = _apply_reviews_matching(infer_contracts(p_lhs), reviews, scope=scope)
-                    c_rhs = _apply_reviews_matching(infer_contracts(p_rhs), reviews, scope=scope)
+                    c_lhs = resolve_contracts_with_reviews(p_lhs, reviews, scope=scope)
+                    c_rhs = resolve_contracts_with_reviews(p_rhs, reviews, scope=scope)
                     o_lhs = infer_domain_obligations(c_lhs, p_lhs)
                     o_rhs = infer_domain_obligations(c_rhs, p_rhs)
                     d_lhs = discharge_domain_obligations_from_reviews(o_lhs, reviews, scope=scope)
                     d_rhs = discharge_domain_obligations_from_reviews(o_rhs, reviews, scope=scope)
                     a_lhs = assess_domain_obligations(o_lhs, d_lhs)
                     a_rhs = assess_domain_obligations(o_rhs, d_rhs)
+                    step_assumptions = (
+                        build_symbol_assumptions(reviews, scope=scope) if reviews else None
+                    )
                     for item in (
-                        *summarize_domain_obligations(a_lhs),
-                        *summarize_domain_obligations(a_rhs),
+                        *summarize_domain_obligations(a_lhs, symbol_assumptions=step_assumptions),
+                        *summarize_domain_obligations(a_rhs, symbol_assumptions=step_assumptions),
                     ):
                         oid = str(item["obligation_id"])
                         if oid not in merged_obligations:

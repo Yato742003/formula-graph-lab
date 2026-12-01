@@ -67,7 +67,21 @@ def _simplify_difference(expr, *, use_domain_rules: bool):  # noqa: ANN001, ANN2
     if expr.has(sympy.Piecewise):
         expr = sympy.piecewise_fold(expr)
     diff = sympy.simplify(expr)
-    if diff == 0 or not use_domain_rules:
+    if diff == 0:
+        return diff
+    if bool(diff.is_number) and diff.has(sympy.Pow):
+        for constant_transform in (
+            lambda e: sympy.simplify(sympy.radsimp(e)),
+            lambda e: sympy.simplify(sympy.sqrtdenest(e)),
+            lambda e: sympy.cancel(sympy.together(e)),
+        ):
+            try:
+                candidate = constant_transform(diff)
+                if candidate == 0:
+                    return candidate
+            except Exception:
+                continue
+    if not use_domain_rules:
         return diff
     transforms = []
     if diff.has(sympy.log):
@@ -97,7 +111,12 @@ def _compare_expressions(left, right, *, use_domain_rules: bool) -> dict[str, ob
         rhs_diff = sympy.simplify(left.rhs - right.rhs)
         if lhs_diff == 0 and rhs_diff == 0:
             return {"outcome": "supported", "witness": {"method": method, "difference": "0"}}
-        if lhs_diff == 0 and bool(rhs_diff.is_number) and bool(rhs_diff.is_finite):
+        if (
+            lhs_diff == 0
+            and bool(rhs_diff.is_number)
+            and bool(rhs_diff.is_finite)
+            and rhs_diff.is_zero is False
+        ):
             return {
                 "outcome": "refuted",
                 "counterexample": {
@@ -122,7 +141,11 @@ def _compare_expressions(left, right, *, use_domain_rules: bool) -> dict[str, ob
             "outcome": "supported",
             "witness": {"method": method, "difference": "0"},
         }
-    if bool(difference.is_number) and bool(difference.is_finite):
+    if (
+        bool(difference.is_number)
+        and bool(difference.is_finite)
+        and difference.is_zero is False
+    ):
         return {
             "outcome": "refuted",
             "counterexample": {
