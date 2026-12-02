@@ -1,4 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -42,6 +44,23 @@ const ROOT = process.cwd();
 function readWorkspaceFile(relativePath: string): string {
   return readFileSync(resolve(ROOT, relativePath), 'utf8');
 }
+
+// Private research is intentionally untracked: a clean checkout has neither directory.
+// If any local archive is present, its complete file set and bytes must match the manifest.
+function assertProtectedResearch(root: string, expected: Record<string, string>): boolean {
+  const directories = ['reports/entropy-attention', 'reports/llm-2026-combination'];
+  if (directories.every(dir => !existsSync(resolve(root, dir)))) return false;
+  const actual: Record<string, string> = {};
+  for (const dir of directories) {
+    expect(existsSync(resolve(root, dir)), `Missing protected archive: ${dir}`).toBe(true);
+    for (const file of readdirSync(resolve(root, dir))) {
+      actual[`${dir}/${file}`] = createHash('sha256').update(readFileSync(resolve(root, dir, file))).digest('hex');
+    }
+  }
+  expect(actual).toEqual(expected);
+  return true;
+}
+const protectedHashes: Record<string, string> = JSON.parse(readWorkspaceFile('tests/fixtures/protected-research-hashes.json'));
 
 function linearize(value: number): number {
   return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
@@ -137,43 +156,35 @@ describe('F3 (Pure Export Epistemic & Escaping) + F4 (Security, CSP, Contrast, R
     expect(await apiRes.json()).toEqual({ code: 'AUTH_REQUIRED' });
   });
 
-  it('E2E-T1-F4-06: protected untracked directories reports/entropy-attention (7 files) and reports/llm-2026-combination (8 files) remain intact', () => {
-    const entropyDir = resolve(ROOT, 'reports/entropy-attention');
-    const llmDir = resolve(ROOT, 'reports/llm-2026-combination');
+  it('E2E-T1-F4-06: validates private local archives when present; clean checkouts contain neither', () => {
+    const present = assertProtectedResearch(ROOT, protectedHashes);
+    expect(present).toBe(existsSync(resolve(ROOT, 'reports/entropy-attention')));
+  });
 
-    expect(existsSync(entropyDir)).toBe(true);
-    expect(existsSync(llmDir)).toBe(true);
-
-    const expectedEntropy = [
-      'RESEARCH.md',
-      'fgl-receipts.json',
-      'probe-result.json',
-      'probe.py',
-      'renyi2-fgl-receipts.json',
-      'sandbox-diagnostic.json',
-      'spec-draft.json',
-    ];
-    const expectedLlm = [
-      'RESEARCH.md',
-      'app-import.json',
-      'collect_sources.py',
-      'fgl-receipts.json',
-      'probe-result.json',
-      'probe.py',
-      'proposal-draft.json',
-      'source-manifest.json',
-    ];
-
-    const actualEntropy = readdirSync(entropyDir).sort();
-    const actualLlm = readdirSync(llmDir).sort();
-    expect(actualEntropy).toEqual([...expectedEntropy].sort());
-    expect(actualLlm).toEqual([...expectedLlm].sort());
-
-    for (const file of actualEntropy) {
-      expect(statSync(resolve(entropyDir, file)).size).toBeGreaterThan(0);
-    }
-    for (const file of actualLlm) {
-      expect(statSync(resolve(llmDir, file)).size).toBeGreaterThan(0);
+  it('the protected-archive guard detects partial, modified and extra files without private CI data', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'fgl-protected-guard-'));
+    try {
+      const expected: Record<string, string> = {};
+      expect(assertProtectedResearch(root, expected)).toBe(false);
+      for (const dir of ['reports/entropy-attention', 'reports/llm-2026-combination']) {
+        mkdirSync(resolve(root, dir), {recursive: true});
+        writeFileSync(resolve(root, dir, 'fixture.txt'), 'fixture');
+        expected[`${dir}/fixture.txt`] = createHash('sha256').update('fixture').digest('hex');
+      }
+      expect(assertProtectedResearch(root, expected)).toBe(true);
+      const file = resolve(root, 'reports/entropy-attention/fixture.txt');
+      writeFileSync(file, 'changed');
+      expect(() => assertProtectedResearch(root, expected)).toThrow();
+      writeFileSync(file, 'fixture');
+      writeFileSync(resolve(root, 'reports/entropy-attention/extra.txt'), 'extra');
+      expect(() => assertProtectedResearch(root, expected)).toThrow();
+      rmSync(resolve(root, 'reports/entropy-attention/extra.txt'));
+      rmSync(file);
+      expect(() => assertProtectedResearch(root, expected)).toThrow();
+    } finally {
+      // Only the unique test-created directory inside the OS temp directory is removed.
+      expect(root.startsWith(resolve(tmpdir(), 'fgl-protected-guard-'))).toBe(true);
+      rmSync(root, {recursive: true, force: true});
     }
   });
 
@@ -526,7 +537,6 @@ describe('F3 (Pure Export Epistemic & Escaping) + F4 (Security, CSP, Contrast, R
 
     const css = readWorkspaceFile('app/globals.css');
     expect(css).toContain('min-height: 44px');
-    expect(existsSync(resolve(ROOT, 'reports/entropy-attention/RESEARCH.md'))).toBe(true);
-    expect(existsSync(resolve(ROOT, 'reports/llm-2026-combination/RESEARCH.md'))).toBe(true);
+    assertProtectedResearch(ROOT, protectedHashes);
   });
 });

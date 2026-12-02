@@ -1,5 +1,8 @@
 FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
-RUN apk add --no-cache python-3.12 \
+# Refresh OpenSSL inherited from the pinned base; apk add alone retains vulnerable base packages.
+RUN apk add --no-cache \
+    openssl-4.0-libcrypto=4.0.4-r0 openssl-4.0-libssl=4.0.4-r0 \
+    python-3.12 \
     && mkdir -p /usr/local/bin \
     && ln -sf /usr/bin/python3.12 /usr/local/bin/python \
     && ln -sf /usr/bin/python3.12 /usr/local/bin/python3

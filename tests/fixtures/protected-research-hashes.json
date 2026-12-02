@@ -1,0 +1,17 @@
+{
+  "reports/entropy-attention/fgl-receipts.json": "5dfc1a31e040b41e31ecb03e79d9fde392446bc92dd3e49b4c924fa298ed1525",
+  "reports/entropy-attention/probe-result.json": "32fbba0d9f9d8c352a6f6446fdcb0d91c2fd1163bc3fc9169b7a1c753d67cd62",
+  "reports/entropy-attention/probe.py": "27bd61e7ea4573ee7759075d7068042aea8554a543c8996c8b1ed04e66828988",
+  "reports/entropy-attention/renyi2-fgl-receipts.json": "854a79897a1e7a5cc4e067e298717c5993655ad68dee442f8afd9c76ba170a8a",
+  "reports/entropy-attention/RESEARCH.md": "e7d00168fab053872194a9e5af577444de09bf67d394fdf94244086ab67c9f84",
+  "reports/entropy-attention/sandbox-diagnostic.json": "5d5aad09b0348de8ab94c78a4b6314dece0ed89f4917b8a6bbb4fa8e5069c4f2",
+  "reports/entropy-attention/spec-draft.json": "54f54bc6c533008e854ff21888fcb4221207ee852384bc20d9a51e15cdde4dc0",
+  "reports/llm-2026-combination/app-import.json": "6b921bfd417a820ce7849fbed6adccbc9f6f3e2cbbb2bbddf9bfe8b39b1f8974",
+  "reports/llm-2026-combination/collect_sources.py": "59d2839aac626cc439bceb9a1f8009e9f761b6e652e874edc8692a7370cc34be",
+  "reports/llm-2026-combination/fgl-receipts.json": "cc3a5baba533eef9c6a9323dac57a22b04f59ccc7c4ba44d46293f5d01da1cd8",
+  "reports/llm-2026-combination/probe-result.json": "800c962a40136afd0df732288fadf391cf49eb85201c30b49041bf1866d0ffdd",
+  "reports/llm-2026-combination/probe.py": "a4a8e324d4c1480e263b7c4bcd21966a20c000a5f8d4790141a3679e2c19fba6",
+  "reports/llm-2026-combination/proposal-draft.json": "e61f927b7034cb26980d64b7038a0fed90209da9ee804b715abf40e1c479d7b9",
+  "reports/llm-2026-combination/RESEARCH.md": "b520e081545de79ce086310ed1d757b8fe74ac44423fe9c1c8588e898504f1fc",
+  "reports/llm-2026-combination/source-manifest.json": "b922dd5cd8651a4da69c0afdc24c9914e1102a809e3b7f5f330e24aa1e1e7a4d"
+}
