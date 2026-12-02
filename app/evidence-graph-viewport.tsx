@@ -21,6 +21,7 @@ import {
   Cpu,
   Eye,
   LayoutGrid,
+  List,
   Maximize2,
   Minimize2,
   Orbit,
@@ -28,7 +29,16 @@ import {
   SlidersHorizontal,
   Waypoints,
 } from 'lucide-react';
-import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -95,6 +105,7 @@ type EvidenceGraphViewportProps = {
   hasSnapshot?: boolean;
   isZenMode?: boolean;
   onToggleZen?: () => void;
+  onOpenInspector?: () => void;
 };
 
 const kindRankOrder: Record<EvidenceEntityType, number> = {
@@ -156,7 +167,10 @@ const minimapNodeColors: Record<EvidenceEntityType, string> = {
   Hypothesis: '#d97706',
 };
 
-function estimateCardWidth(kind: EvidenceEntityType, isCompact: boolean): number {
+function estimateCardWidth(
+  kind: EvidenceEntityType,
+  isCompact: boolean,
+): number {
   if (isCompact) return 220;
   if (kind === 'Paper' || kind === 'PaperVersion') return 280;
   return 320;
@@ -171,12 +185,16 @@ function estimateCardHeight(
 
   // Base vertical budget: padding + kind eyebrow + title + meta row.
   let height = 108;
-  const labelLines = Math.max(1, Math.min(3, Math.ceil(node.label.length / 30)));
+  const labelLines = Math.max(
+    1,
+    Math.min(3, Math.ceil(node.label.length / 30)),
+  );
   height += (labelLines - 1) * 21;
 
   if (node.kind === 'Equation') {
     const expr = node.expression ?? '';
-    const hasTallMath = /\\(frac|dfrac|sum|int|prod|begin|sqrt|lim|binom|matrix)/.test(expr);
+    const hasTallMath =
+      /\\(frac|dfrac|sum|int|prod|begin|sqrt|lim|binom|matrix)/.test(expr);
     const hasVeryLongMath = expr.length > 85;
     height += hasTallMath ? 68 : hasVeryLongMath ? 50 : 38;
   } else {
@@ -191,7 +209,9 @@ function estimateCardHeight(
     let chipRows = 1;
     const maxRowW = 264;
     for (const sym of shown) {
-      const defWidth = sym.expression ? Math.min(114, sym.expression.length * 6.2) : 0;
+      const defWidth = sym.expression
+        ? Math.min(114, sym.expression.length * 6.2)
+        : 0;
       const chipW = Math.min(maxRowW, 24 + sym.label.length * 7.2 + defWidth);
       if (rowW > 0 && rowW + 5 + chipW > maxRowW) {
         chipRows++;
@@ -485,7 +505,9 @@ function prepareUnified2DModel(
       edgeSrcList.push(u);
       edgeDstList.push(v);
       edgeWeightList.push(
-        edge.relation === 'derived_from' || edge.relation === 'uses' ? 2.5 : 1.0,
+        edge.relation === 'derived_from' || edge.relation === 'uses'
+          ? 2.5
+          : 1.0,
       );
     }
   }
@@ -520,7 +542,8 @@ function prepareUnified2DModel(
       cardGapY: isCompact ? 14 : 24,
       laneGapX: isCompact ? 38 : 48,
       laneGapY: isCompact ? 34 : 40,
-      maxLanesPerRow: nonEmptyContentLanes <= 4 ? 2 : nonEmptyContentLanes <= 9 ? 3 : 4,
+      maxLanesPerRow:
+        nonEmptyContentLanes <= 4 ? 2 : nonEmptyContentLanes <= 9 ? 3 : 4,
     },
   };
 
@@ -593,9 +616,11 @@ function materializeFlowNodes(
 function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
   const isEquation = data.kind === 'Equation';
   const isCompact = Boolean(data.isCompact);
-  const latexHtml = isEquation && !isCompact ? renderFormulaHtml(data.expression) : null;
-  const displayExpression =
-    isEquation ? cleanFormula(data.expression) : data.expression;
+  const latexHtml =
+    isEquation && !isCompact ? renderFormulaHtml(data.expression) : null;
+  const displayExpression = isEquation
+    ? cleanFormula(data.expression)
+    : data.expression;
 
   const isDimmed = Boolean(data.isDimmed);
 
@@ -605,8 +630,18 @@ function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
         className={`flow-evidence-node is-compact ${kindTone[data.kind]} ${selected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
         title={`${data.kind}: ${data.label}\n${displayExpression}`}
       >
-        <Handle id="top" type="target" position={Position.Top} isConnectable={false} />
-        <Handle id="left" type="target" position={Position.Left} isConnectable={false} />
+        <Handle
+          id="top"
+          type="target"
+          position={Position.Top}
+          isConnectable={false}
+        />
+        <Handle
+          id="left"
+          type="target"
+          position={Position.Left}
+          isConnectable={false}
+        />
         <div className="compact-node-content">
           <span className="compact-node-badge">{data.kind.slice(0, 3)}</span>
           <strong className="compact-node-label truncate">{data.label}</strong>
@@ -619,8 +654,18 @@ function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
             </span>
           ) : null}
         </div>
-        <Handle id="bottom" type="source" position={Position.Bottom} isConnectable={false} />
-        <Handle id="right" type="source" position={Position.Right} isConnectable={false} />
+        <Handle
+          id="bottom"
+          type="source"
+          position={Position.Bottom}
+          isConnectable={false}
+        />
+        <Handle
+          id="right"
+          type="source"
+          position={Position.Right}
+          isConnectable={false}
+        />
       </article>
     );
   }
@@ -629,8 +674,18 @@ function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
     <article
       className={`flow-evidence-node ${kindTone[data.kind]} ${selected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
     >
-      <Handle id="top" type="target" position={Position.Top} isConnectable={false} />
-      <Handle id="left" type="target" position={Position.Left} isConnectable={false} />
+      <Handle
+        id="top"
+        type="target"
+        position={Position.Top}
+        isConnectable={false}
+      />
+      <Handle
+        id="left"
+        type="target"
+        position={Position.Left}
+        isConnectable={false}
+      />
       <span>{data.kind}</span>
       <strong>{data.label}</strong>
       {latexHtml ? (
@@ -666,7 +721,10 @@ function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
             {data.symbols.length > 4 ? (
               <span
                 className="node-symbol-more"
-                title={data.symbols.slice(4).map((s) => s.label).join(', ')}
+                title={data.symbols
+                  .slice(4)
+                  .map((s) => s.label)
+                  .join(', ')}
               >
                 +{data.symbols.length - 4}
               </span>
@@ -674,8 +732,18 @@ function EvidenceNodeCard({ data, selected }: NodeProps<EvidenceFlowNode>) {
           </div>
         </div>
       ) : null}
-      <Handle id="bottom" type="source" position={Position.Bottom} isConnectable={false} />
-      <Handle id="right" type="source" position={Position.Right} isConnectable={false} />
+      <Handle
+        id="bottom"
+        type="source"
+        position={Position.Bottom}
+        isConnectable={false}
+      />
+      <Handle
+        id="right"
+        type="source"
+        position={Position.Right}
+        isConnectable={false}
+      />
     </article>
   );
 }
@@ -731,11 +799,23 @@ function FitViewWatcher({
   useEffect(() => {
     if (nodeCount === 0) return;
 
-    const timer = setTimeout(() => {
+    // The stage can be 0-sized or unmeasured on first paint (hidden tab/drawer, async layout);
+    // retry briefly instead of giving up so the first view is never a blank canvas.
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
+    const tryFit = () => {
       const stage =
         typeof document !== 'undefined'
           ? document.querySelector('.react-flow-stage')
           : null;
+      const notReady =
+        (stage && (stage.clientWidth === 0 || stage.clientHeight === 0)) ||
+        !nodesInitialized;
+      if (notReady && attempts < 12) {
+        attempts += 1;
+        timer = setTimeout(tryFit, 150);
+        return;
+      }
       if (stage && (stage.clientWidth === 0 || stage.clientHeight === 0)) return;
 
       void fitView({
@@ -745,7 +825,8 @@ function FitViewWatcher({
         duration: hasFittedRef.current ? 240 : 0,
       });
       hasFittedRef.current = true;
-    }, 120);
+    };
+    timer = setTimeout(tryFit, 120);
 
     return () => clearTimeout(timer);
   }, [nodesInitialized, nodeCount, filterKey, fitView]);
@@ -759,7 +840,8 @@ function FitViewWatcher({
           typeof document !== 'undefined'
             ? document.querySelector('.react-flow-stage')
             : null;
-        if (stage && (stage.clientWidth === 0 || stage.clientHeight === 0)) return;
+        if (stage && (stage.clientWidth === 0 || stage.clientHeight === 0))
+          return;
 
         void fitView({
           padding: 0.14,
@@ -788,8 +870,9 @@ export default function EvidenceGraphViewport({
   hasSnapshot = false,
   isZenMode = false,
   onToggleZen,
+  onOpenInspector,
 }: EvidenceGraphViewportProps) {
-  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [viewMode, setViewMode] = useState<'list' | '2d' | '3d'>('2d');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isCompactMode, setIsCompactMode] = useState(false);
 
@@ -825,8 +908,10 @@ export default function EvidenceGraphViewport({
   const [disabledKinds, setDisabledKinds] = useState<Set<EvidenceEntityType>>(
     () => new Set<EvidenceEntityType>(),
   );
-  const [showIntraSectionDerivations, setShowIntraSectionDerivations] = useState(true);
-  const [showCrossSectionDerivations, setShowCrossSectionDerivations] = useState(true);
+  const [showIntraSectionDerivations, setShowIntraSectionDerivations] =
+    useState(true);
+  const [showCrossSectionDerivations, setShowCrossSectionDerivations] =
+    useState(true);
   const activeFilterCount =
     disabledKinds.size +
     disabledRelations.size +
@@ -920,7 +1005,9 @@ export default function EvidenceGraphViewport({
   }, [preparedModel]);
 
   const activeLayout =
-    wasmLayoutState?.model === preparedModel ? wasmLayoutState.result : syncLayout;
+    wasmLayoutState?.model === preparedModel
+      ? wasmLayoutState.result
+      : syncLayout;
   const layoutEngine: LayoutEngineKind = activeLayout.engine;
 
   const baseLayoutNodes = useMemo(
@@ -936,8 +1023,7 @@ export default function EvidenceGraphViewport({
         }
         const isSelected = node.id === selectedId;
         const isDimmed =
-          activeNeighborNodeIds !== null &&
-          !activeNeighborNodeIds.has(node.id);
+          activeNeighborNodeIds !== null && !activeNeighborNodeIds.has(node.id);
         if (
           node.selected === isSelected &&
           Boolean(node.data.isDimmed) === isDimmed &&
@@ -983,32 +1069,35 @@ export default function EvidenceGraphViewport({
       // Structural containment is visually encoded by the frosted lane containers.
       if (isContainment) continue;
 
-      const isHighlighted = activeEdgeIds !== null && activeEdgeIds.has(edge.id);
+      const isHighlighted =
+        activeEdgeIds !== null && activeEdgeIds.has(edge.id);
       const isDimmed = activeEdgeIds !== null && !isHighlighted;
       connectedPairs.add(`${edge.source}->${edge.target}`);
 
       const stroke = edgeColors[edge.relation] ?? '#64748b';
       const dx = tgtPos.x - srcPos.x;
-      const dy = tgtPos.y - srcPos.y;
       let sourceHandle: string;
       let targetHandle: string;
       let edgeType: string;
 
-      if (edge.relation === 'defines' || nodeKindMap.get(edge.target) === 'Symbol') {
+      if (
+        edge.relation === 'defines' ||
+        nodeKindMap.get(edge.target) === 'Symbol'
+      ) {
         sourceHandle = 'right';
         targetHandle = 'left';
         edgeType = 'smoothstep';
       } else if (Math.abs(dx) < 80) {
-        sourceHandle = dy >= 0 ? 'bottom' : 'top';
-        targetHandle = dy >= 0 ? 'top' : 'bottom';
+        sourceHandle = 'bottom';
+        targetHandle = 'top';
         edgeType = 'smoothstep';
       } else if (dx > 0) {
         sourceHandle = 'right';
         targetHandle = 'left';
         edgeType = 'default';
       } else {
-        sourceHandle = 'left';
-        targetHandle = 'right';
+        sourceHandle = 'right';
+        targetHandle = 'left';
         edgeType = 'default';
       }
 
@@ -1086,7 +1175,8 @@ export default function EvidenceGraphViewport({
           const tgtId = eqIds[i + 1];
           const pairKey = `${srcId}->${tgtId}`;
           const revKey = `${tgtId}->${srcId}`;
-          if (connectedPairs.has(pairKey) || connectedPairs.has(revKey)) continue;
+          if (connectedPairs.has(pairKey) || connectedPairs.has(revKey))
+            continue;
 
           const srcPos = nodePosMap.get(srcId);
           const tgtPos = nodePosMap.get(tgtId);
@@ -1239,7 +1329,9 @@ export default function EvidenceGraphViewport({
 
   const handleGraphKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) {
+      if (
+        !['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)
+      ) {
         return;
       }
       if (event.target instanceof HTMLButtonElement) return;
@@ -1266,7 +1358,11 @@ export default function EvidenceGraphViewport({
   if (nodes.length === 0) {
     return (
       <div className="persisted-graph-empty">
-        <strong>{hasSnapshot ? 'No equation evidence in this snapshot' : 'No persisted graph yet'}</strong>
+        <strong>
+          {hasSnapshot
+            ? 'No equation evidence in this snapshot'
+            : 'No persisted graph yet'}
+        </strong>
         <span>
           {hasSnapshot
             ? 'This paper has no extracted equations. Its source and lineage records remain available.'
@@ -1282,7 +1378,18 @@ export default function EvidenceGraphViewport({
     >
       <div className="relation-toolbar" aria-label="Graph controls">
         <fieldset className="view-mode-toggle">
-          <legend className="sr-only">Graph view</legend>
+          <legend className="sr-only">Viewport view</legend>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={`view-mode-btn ${viewMode === 'list' ? 'is-active' : ''}`}
+            onClick={() => setViewMode('list')}
+            aria-pressed={viewMode === 'list'}
+          >
+            <List size={14} aria-hidden="true" />
+            List
+          </Button>
           <Button
             type="button"
             variant="ghost"
@@ -1359,7 +1466,7 @@ export default function EvidenceGraphViewport({
                         toggleRelation(relation, checked === true)
                       }
                     />
-                    <i style={{ background: edgeColors[relation] }} />
+                    <i className={`graph-rel-dot is-rel-${relation}`} />
                     {relationLabel(relation)}
                   </label>
                 ))}
@@ -1394,7 +1501,8 @@ export default function EvidenceGraphViewport({
             </fieldset>
             <div className="graph-filter-footer">
               <span>
-                {visibleNodes.length}/{nodes.length} nodes · {visibleEdges.length}/{edges.length} relations
+                {visibleNodes.length}/{nodes.length} nodes ·{' '}
+                {visibleEdges.length}/{edges.length} relations
               </span>
               <Button
                 type="button"
@@ -1469,7 +1577,8 @@ export default function EvidenceGraphViewport({
       </div>
 
       <section
-        className={`react-flow-stage ${viewMode === '3d' ? 'is-spatial' : ''}`}
+        className={`react-flow-stage ${viewMode === '3d' ? 'is-spatial' : ''} ${viewMode === 'list' ? 'is-hidden' : ''}`}
+        hidden={viewMode === 'list'}
         aria-label="Interactive evidence graph"
       >
         {viewMode === '3d' ? (
@@ -1491,8 +1600,8 @@ export default function EvidenceGraphViewport({
         ) : (
           <>
             <span className="sr-only" id="graph-keyboard-help">
-              Use arrow keys to move selection between evidence nodes. Press Enter or
-              Space on a focused node to select it.
+              Use arrow keys to move selection between evidence nodes. Press
+              Enter or Space on a focused node to select it.
             </span>
             <ReactFlow<AnyFlowNode, Edge>
               nodes={flowNodes}
@@ -1528,9 +1637,13 @@ export default function EvidenceGraphViewport({
             >
               <FitViewWatcher
                 nodeCount={flowNodes.length}
-                filterKey={`${disabledKinds.size}-${disabledRelations.size}-${flowNodes.length}-${isCompactMode ? 'c' : 'd'}-${isZenMode ? 'z' : 'n'}-${layoutEngine}`}
+                filterKey={`${disabledKinds.size}-${disabledRelations.size}-${flowNodes.length}-${isCompactMode ? 'c' : 'd'}-${isZenMode ? 'z' : 'n'}-${layoutEngine}-${wasmLayoutState?.model === preparedModel ? 'w' : 's'}`}
               />
-              <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} />
+              <Background
+                variant={BackgroundVariant.Dots}
+                gap={22}
+                size={1.2}
+              />
               <Panel position="bottom-right" className="minimap-panel">
                 <div className="minimap-panel-actions">
                   {layoutEngine === 'rust-wasm' ? (
@@ -1572,7 +1685,8 @@ export default function EvidenceGraphViewport({
                       maskStrokeWidth={2}
                       nodeBorderRadius={3}
                       nodeColor={(node) => {
-                        if (node.type === 'sectionGroup') return 'rgba(148, 163, 184, 0.25)';
+                        if (node.type === 'sectionGroup')
+                          return 'rgba(148, 163, 184, 0.25)';
                         const kind = (node.data as EvidenceNodeData).kind;
                         return minimapNodeColors[kind] ?? '#64748b';
                       }}
@@ -1587,12 +1701,24 @@ export default function EvidenceGraphViewport({
       </section>
 
       {selectedId ? (
-        <a className="mobile-inspector-link" href="#formula-inspector">
+        <button
+          type="button"
+          className="mobile-inspector-link"
+          onClick={() => {
+            if (onOpenInspector) onOpenInspector();
+            else {
+              const inspector = document.getElementById('formula-inspector');
+              inspector?.scrollIntoView?.({ block: 'nearest' });
+              inspector?.focus({ preventScroll: true });
+            }
+          }}
+        >
           View selected evidence
-        </a>
+        </button>
       ) : null}
       <ol
-        className={`mobile-graph-list ${viewMode === '3d' ? 'is-hidden' : ''}`}
+        className={`mobile-graph-list ${viewMode === '3d' ? 'is-hidden' : viewMode === 'list' ? 'is-active' : ''}`}
+        hidden={viewMode === '3d'}
         aria-label="Evidence nodes"
       >
         {visibleNodes.map((node) => (

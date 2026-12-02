@@ -1115,6 +1115,8 @@ it('records concatenation lowering as a separate activity linked to the parent',
   );
 
   await waitFor(() => expect(requests).toHaveLength(2));
+  await waitFor(() => expect(document.querySelector('.research-obligation-status[data-state="unresolved"]')?.textContent).toBe('unresolved'));
+  expect(document.querySelector('.research-parent-chips code')).toBeTruthy();
   const second = JSON.parse(requests[1]);
   expect(second.parent_candidate_id).toBe('cand_' + '0'.repeat(31) + '1');
   expect(second.transform.operator).toBe('lower_mixture_to_concatenation');
@@ -1657,4 +1659,26 @@ it('accepts research-case-result.v3 receipts from ExecutionProfile-pinned worker
   expect(await screen.findByText('Outcome')).toBeTruthy();
   expect(screen.getByText('supported on protocol')).toBeTruthy();
   expect(screen.getByText('Locked until finalist freeze')).toBeTruthy();
+});
+
+it('explains why a separate concatenation representation is unavailable after eligibility changes', async () => {
+  mockApi(vi.fn(async (input: RequestInfo | URL) => {
+    if (requestPath(input).startsWith('/api/research/problems?')) return Response.json(problemList);
+    return Response.json(candidate('1', '1', 'mix_positive_feature_maps', 'hypothesis_changing', ['eq-a'], [
+      { name: 'positive_feature_maps', status: 'discharged' },
+      { name: 'kernel_identity', status: 'unresolved' },
+    ]), { status: 201 });
+  }));
+  const user = userEvent.setup();
+  const view = render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} />);
+  await user.click(screen.getByText('Create research candidate'));
+  await user.click(screen.getByRole('button', { name: 'Compile hypothesis' }));
+  await screen.findByRole('button', { name: 'Add separate concatenation representation' });
+  view.rerender(<ResearchMovePanel mappings={[]} mappingsState="loaded" mappingsPartial={false} />);
+  const button = screen.getByRole('button', { name: 'Add separate concatenation representation' });
+  expect(button.matches(':disabled')).toBe(true);
+  expect(button.getAttribute('aria-describedby')).toBe('concatenation-unavailable-hint');
+  expect(document.getElementById('concatenation-unavailable-hint')?.textContent).toContain('reviewed mapping are eligible');
+  expect(document.querySelector('.research-obligation-status[data-state="discharged"]')?.textContent).toBe('discharged');
+  expect(document.querySelector('.research-obligation-status[data-state="unresolved"]')?.textContent).toBe('unresolved');
 });

@@ -1,7 +1,18 @@
 'use client';
 
-import { Activity, AlertTriangle, CheckCircle2, Cpu, Gauge, HardDrive, Layers, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Gauge,
+  HardDrive,
+  Layers,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type DeadLetterPriorState = 'queued' | 'running' | 'unknown';
 export type DeadLetterReconciliationStatus =
@@ -146,7 +157,11 @@ interface RecoveryResult {
   recovered_at: string;
 }
 
-const VALID_PRIOR_STATES = new Set<DeadLetterPriorState>(['queued', 'running', 'unknown']);
+const VALID_PRIOR_STATES = new Set<DeadLetterPriorState>([
+  'queued',
+  'running',
+  'unknown',
+]);
 const VALID_RECONCILIATION_STATUSES = new Set<DeadLetterReconciliationStatus>([
   'pending',
   'quarantined',
@@ -175,7 +190,9 @@ function isDeadLetterJob(value: unknown): value is DeadLetterJob {
     VALID_PRIOR_STATES.has(job.prior_state as DeadLetterPriorState) &&
     isNullableString(job.failure_reason) &&
     typeof job.reconciliation_status === 'string' &&
-    VALID_RECONCILIATION_STATUSES.has(job.reconciliation_status as DeadLetterReconciliationStatus) &&
+    VALID_RECONCILIATION_STATUSES.has(
+      job.reconciliation_status as DeadLetterReconciliationStatus,
+    ) &&
     typeof job.reserved_ms === 'number' &&
     Number.isFinite(job.reserved_ms) &&
     job.reserved_ms >= 0 &&
@@ -183,30 +200,37 @@ function isDeadLetterJob(value: unknown): value is DeadLetterJob {
     typeof job.retry_eligible === 'boolean' &&
     isNullableString(job.authorized_retry_key) &&
     isNullableString(job.reconciled_receipt_id) &&
-    (job.recovered_at === null || (typeof job.recovered_at === 'number' && Number.isFinite(job.recovered_at))) &&
+    (job.recovered_at === null ||
+      (typeof job.recovered_at === 'number' &&
+        Number.isFinite(job.recovered_at))) &&
     isNullableString(job.reconciled_at) &&
     isNullableString(job.reconciled_by)
   );
 }
 
 function createIdempotencyKey(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
     return crypto.randomUUID();
   }
   const raw = `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
 }
 
-function reconciliationDotColor(status: DeadLetterReconciliationStatus): string {
+function reconciliationDotClass(
+  status: DeadLetterReconciliationStatus,
+): string {
   switch (status) {
     case 'pending':
-      return 'oklch(72% 0.13 75)';
+      return 'is-pending';
     case 'quarantined':
-      return 'oklch(58% 0.15 25)';
+      return 'is-quarantined';
     case 'retry_authorized':
-      return 'oklch(62% 0.12 240)';
+      return 'is-retry-authorized';
     case 'reconciled_receipt':
-      return 'oklch(60% 0.12 150)';
+      return 'is-receipt-reconciled';
   }
 }
 
@@ -236,7 +260,9 @@ function isHttpRouteTelemetry(value: unknown): value is HttpRouteTelemetry {
   );
 }
 
-function isHttpTelemetrySnapshot(value: unknown): value is HttpTelemetrySnapshot {
+function isHttpTelemetrySnapshot(
+  value: unknown,
+): value is HttpTelemetrySnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
@@ -273,39 +299,68 @@ function formatLatencyMs(value: number | null): string {
 }
 
 function parseDashboard(value: unknown): OpsDashboardData {
-  if (!value || typeof value !== 'object' ||
-      !['ok', 'degraded'].includes((value as OpsDashboardData).status) ||
-      typeof (value as OpsDashboardData).checked_at !== 'string') {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !['ok', 'degraded'].includes((value as OpsDashboardData).status) ||
+    typeof (value as OpsDashboardData).checked_at !== 'string'
+  ) {
     throw new Error('Operations telemetry response is invalid.');
   }
   const data = value as OpsDashboardData;
-  for (const group of [data.subsystems?.import, data.subsystems?.checker,
-    data.subsystems?.worker, data.subsystems?.quotas, data.quotas]) {
+  for (const group of [
+    data.subsystems?.import,
+    data.subsystems?.checker,
+    data.subsystems?.worker,
+    data.subsystems?.quotas,
+    data.quotas,
+  ]) {
     if (group === undefined) continue;
     if (group === null || typeof group !== 'object' || Array.isArray(group)) {
       throw new Error('Operations telemetry response is invalid.');
     }
     for (const [key, field] of Object.entries(group)) {
       if (key === 'allowed_hosts') {
-        if (!Array.isArray(field) || !field.every(host => typeof host === 'string')) {
+        if (
+          !Array.isArray(field) ||
+          !field.every((host) => typeof host === 'string')
+        ) {
           throw new Error('Operations host policy is invalid.');
         }
       } else if (key === 'metrics') {
-        if (field !== null && (typeof field !== 'object' || Array.isArray(field) ||
-            Object.values(field).some(metric => typeof metric !== 'number' || !Number.isFinite(metric) || metric < 0))) {
+        if (
+          field !== null &&
+          (typeof field !== 'object' ||
+            Array.isArray(field) ||
+            Object.values(field).some(
+              (metric) =>
+                typeof metric !== 'number' ||
+                !Number.isFinite(metric) ||
+                metric < 0,
+            ))
+        ) {
           throw new Error('Operations queue metrics are invalid.');
         }
-      } else if (field !== null && !['status', 'sandbox_image', 'sandbox_available'].includes(key) &&
-          (typeof field !== 'number' || !Number.isFinite(field) || field < 0)) {
+      } else if (
+        field !== null &&
+        !['status', 'sandbox_image', 'sandbox_available'].includes(key) &&
+        (typeof field !== 'number' || !Number.isFinite(field) || field < 0)
+      ) {
         throw new Error('Operations numeric limits are invalid.');
       }
     }
   }
-  if (data.http_telemetry !== undefined && !isHttpTelemetrySnapshot(data.http_telemetry)) {
+  if (
+    data.http_telemetry !== undefined &&
+    !isHttpTelemetrySnapshot(data.http_telemetry)
+  ) {
     throw new Error('Operations HTTP latency telemetry is invalid.');
   }
   if (data.dead_letters !== undefined) {
-    if (!Array.isArray(data.dead_letters) || !data.dead_letters.every(isDeadLetterJob)) {
+    if (
+      !Array.isArray(data.dead_letters) ||
+      !data.dead_letters.every(isDeadLetterJob)
+    ) {
       throw new Error('Operations dead-letter ledger is invalid.');
     }
   }
@@ -322,60 +377,67 @@ export function OpsDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
-  const [recoveryResult, setRecoveryResult] = useState<RecoveryResult | null>(null);
-  const [rationaleByJob, setRationaleByJob] = useState<Record<string, string>>({});
-  const [validationByJob, setValidationByJob] = useState<Record<string, string>>({});
+  const [recoveryResult, setRecoveryResult] = useState<RecoveryResult | null>(
+    null,
+  );
+  const [rationaleByJob, setRationaleByJob] = useState<Record<string, string>>(
+    {},
+  );
+  const [validationByJob, setValidationByJob] = useState<
+    Record<string, string>
+  >({});
   const [reconcilingJobId, setReconcilingJobId] = useState<string | null>(null);
-  const [reconcileResult, setReconcileResult] = useState<DeadLetterReconcileResult | null>(null);
+  const [reconcileResult, setReconcileResult] =
+    useState<DeadLetterReconcileResult | null>(null);
 
+  const dashboardRequest = useRef<AbortController | null>(null);
   const fetchDashboard = useCallback(async () => {
+    dashboardRequest.current?.abort();
+    const controller = new AbortController();
+    dashboardRequest.current = controller;
+    await Promise.resolve();
+    if (controller.signal.aborted) return;
     setLoading(true);
     setError(null);
     try {
       const response = await fetch('/api/research/ops/dashboard', {
         headers: { Accept: 'application/json' },
+        signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new Error(`Failed to load ops telemetry: HTTP ${response.status}`);
-      }
-      const headerMs = parseBffDurationHeader(response.headers.get('x-bff-duration-ms'));
+      if (!response.ok)
+        throw new Error(
+          `Failed to load ops telemetry: HTTP ${response.status}`,
+        );
       const json = parseDashboard(await response.json());
-      setBffDurationMs(headerMs);
-      setData(json);
+      if (!controller.signal.aborted) {
+        setBffDurationMs(
+          parseBffDurationHeader(response.headers.get('x-bff-duration-ms')),
+        );
+        setData(json);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unknown error loading operations data');
+      if (!controller.signal.aborted) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unknown error loading operations data',
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/research/ops/dashboard', {
-      headers: { Accept: 'application/json' },
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Failed to load ops telemetry: HTTP ${response.status}`);
-        const headerMs = parseBffDurationHeader(response.headers.get('x-bff-duration-ms'));
-        return { headerMs, json: parseDashboard(await response.json()) };
-      })
-      .then(({ headerMs, json }) => {
-        if (active) {
-          setBffDurationMs(headerMs);
-          setData(json);
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : 'Unknown error loading operations data');
-          setLoading(false);
-        }
-      });
+    void Promise.resolve().then(() => {
+      if (active) void fetchDashboard();
+    });
     return () => {
       active = false;
+      dashboardRequest.current?.abort();
     };
-  }, []);
+  }, [fetchDashboard]);
 
   const handleRecover = async () => {
     // ponytail: on-demand sweep button instead of polling cron, ceiling: requires operator manual trigger or page visit, upgrade: add background scheduler when worker daemon is introduced.
@@ -398,13 +460,18 @@ export function OpsDashboard() {
       setRecoveryResult(result);
       await fetchDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Recovery operation failed');
+      setError(
+        err instanceof Error ? err.message : 'Recovery operation failed',
+      );
     } finally {
       setRecovering(false);
     }
   };
 
-  const handleReconcile = async (job: DeadLetterJob, decision: DeadLetterReconcileDecision) => {
+  const handleReconcile = async (
+    job: DeadLetterJob,
+    decision: DeadLetterReconcileDecision,
+  ) => {
     const notes = (rationaleByJob[job.job_id] ?? '').trim();
     if (notes.length < 3) {
       setValidationByJob((prev) => ({
@@ -413,7 +480,10 @@ export function OpsDashboard() {
       }));
       return;
     }
-    if (decision === 'authorize_retry' && (job.prior_state !== 'queued' || !job.retry_eligible)) {
+    if (
+      decision === 'authorize_retry' &&
+      (job.prior_state !== 'queued' || !job.retry_eligible)
+    ) {
       return;
     }
 
@@ -425,17 +495,22 @@ export function OpsDashboard() {
     setReconcilingJobId(job.job_id);
     setError(null);
     try {
-      const response = await fetch(`/api/research/ops/jobs/${encodeURIComponent(job.job_id)}/reconcile`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'x-idempotency-key': createIdempotencyKey('reconcile'),
+      const response = await fetch(
+        `/api/research/ops/jobs/${encodeURIComponent(job.job_id)}/reconcile`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'x-idempotency-key': createIdempotencyKey('reconcile'),
+          },
+          body: JSON.stringify({ decision, notes }),
         },
-        body: JSON.stringify({ decision, notes }),
-      });
+      );
       if (!response.ok) {
-        throw new Error(`Dead-letter reconciliation failed: HTTP ${response.status}`);
+        throw new Error(
+          `Dead-letter reconciliation failed: HTTP ${response.status}`,
+        );
       }
       const result = (await response.json()) as DeadLetterReconcileResult;
       setReconcileResult(result);
@@ -446,7 +521,11 @@ export function OpsDashboard() {
       });
       await fetchDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Dead-letter reconciliation failed');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Dead-letter reconciliation failed',
+      );
     } finally {
       setReconcilingJobId(null);
     }
@@ -454,19 +533,29 @@ export function OpsDashboard() {
 
   // Safe normalized telemetry values preventing undefined property crashes
   const quotas = data?.quotas ?? data?.subsystems?.quotas;
-  const rateLimitRpm = quotas?.rate_limit_per_minute ?? quotas?.workspace_rate_limit_rpm ?? 120;
-  const maxRequestBytes = quotas?.max_request_bytes ?? quotas?.request_body_cap_bytes ?? 2097152;
+  const rateLimitRpm =
+    quotas?.rate_limit_per_minute ?? quotas?.workspace_rate_limit_rpm ?? 120;
+  const maxRequestBytes =
+    quotas?.max_request_bytes ?? quotas?.request_body_cap_bytes ?? 2097152;
   const quotasStatus = quotas?.status ?? 'unknown';
 
   const importSub = data?.subsystems?.import;
   const importStatus = importSub?.status ?? 'unknown';
-  const allowedHosts = importSub?.allowed_hosts ?? ['arxiv.org', 'export.arxiv.org'];
+  const allowedHosts = importSub?.allowed_hosts ?? [
+    'arxiv.org',
+    'export.arxiv.org',
+  ];
   const maxHtmlBytes = importSub?.max_html_bytes;
 
   const checkerSub = data?.subsystems?.checker;
   const checkerStatus = checkerSub?.status ?? 'unknown';
-  const ramLimitMb = checkerSub?.ram_limit_mb ?? (checkerSub?.max_ram_bytes ? Math.round(checkerSub.max_ram_bytes / (1024 * 1024)) : 256);
-  const timeoutMs = checkerSub?.timeout_ms ?? checkerSub?.max_timeout_ms ?? 10000;
+  const ramLimitMb =
+    checkerSub?.ram_limit_mb ??
+    (checkerSub?.max_ram_bytes
+      ? Math.round(checkerSub.max_ram_bytes / (1024 * 1024))
+      : 256);
+  const timeoutMs =
+    checkerSub?.timeout_ms ?? checkerSub?.max_timeout_ms ?? 10000;
   const cpuCores = checkerSub?.cpu_cores ?? 1;
   const sandboxAvailable = checkerSub?.sandbox_available ?? false;
 
@@ -474,45 +563,56 @@ export function OpsDashboard() {
   const metrics = workerSub?.metrics;
   const workerStatus = workerSub?.status ?? 'unknown';
   const activeQueued = workerSub?.active_queued ?? metrics?.active_queued ?? 0;
-  const activeRunning = workerSub?.active_running ?? metrics?.active_running ?? 0;
+  const activeRunning =
+    workerSub?.active_running ?? metrics?.active_running ?? 0;
   const finishedJobs = workerSub?.finished_jobs ?? metrics?.finished ?? 0;
   const stuckJobs = workerSub?.stuck_jobs ?? metrics?.stuck ?? 0;
   const deadLetters = data?.dead_letters ?? [];
   const httpTelemetry = data?.http_telemetry;
-  const maxRouteP99 = httpTelemetry?.routes.reduce((acc, row) => Math.max(acc, row.p99_ms), 0) ?? 0;
+  const maxRouteP99 =
+    httpTelemetry?.routes.reduce((acc, row) => Math.max(acc, row.p99_ms), 0) ??
+    0;
   const deadLetterPendingCount =
     metrics?.dead_letter_pending ??
     deadLetters.filter((job) => job.reconciliation_status === 'pending').length;
   const deadLetterQuarantinedCount =
     metrics?.dead_letter_quarantined ??
-    deadLetters.filter((job) => job.reconciliation_status === 'quarantined').length;
+    deadLetters.filter((job) => job.reconciliation_status === 'quarantined')
+      .length;
 
-  const unavailable = Boolean(error) || !data || !importSub || !checkerSub || !workerSub ||
-    workerStatus === 'unavailable';
-  const isDegraded = unavailable || data?.status === 'degraded' || stuckJobs > 0;
+  const totalUnavailable =
+    Boolean(error) || !data || !importSub || !checkerSub || !workerSub;
+  const workerUnavailable = totalUnavailable || workerStatus === 'unavailable';
+  const isDegraded =
+    workerUnavailable || data?.status === 'degraded' || stuckJobs > 0;
 
   return (
     <div className="ops-dashboard">
       <header className="standalone-stage-heading">
         <div>
           <p className="eyebrow">
-            <Activity size={13} aria-hidden="true" /> Infrastructure &amp; Runtime Bounds
+            <Activity size={13} aria-hidden="true" /> Infrastructure &amp;
+            Runtime Bounds
           </p>
           <h1>Operations &amp; Health Dashboard</h1>
-          <p>
-            Subsystem bounds, quotas, rate limits, and stuck-job recovery.
-          </p>
+          <p>Subsystem bounds, quotas, rate limits, and stuck-job recovery.</p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div className={'ops-header-actions'}>
           <button
             type="button"
-            className="workspace-help-link"
-            onClick={() => { void fetchDashboard(); }}
+
+            onClick={() => {
+              void fetchDashboard();
+            }}
             disabled={loading}
-            style={{ cursor: loading ? 'not-allowed' : 'pointer' }}
+            className="wb-secondary-btn"
             aria-label="Refresh dashboard data"
           >
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            <RefreshCw
+              size={13}
+              className={loading ? 'animate-spin' : ''}
+              aria-hidden="true"
+            />
             Refresh
           </button>
         </div>
@@ -523,27 +623,46 @@ export function OpsDashboard() {
         className={`ops-hero-status ${isDegraded ? 'is-degraded' : 'is-ok'}`}
         aria-live="polite"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className={'ops-status-heading'}>
           {isDegraded ? (
-            <AlertTriangle size={18} style={{ color: '#d97706' }} aria-hidden="true" />
+            <AlertTriangle
+              size={18}
+              className={'ops-warning'}
+              aria-hidden="true"
+            />
           ) : (
-            <CheckCircle2 size={18} style={{ color: '#059669' }} aria-hidden="true" />
+            <CheckCircle2
+              size={18}
+              className={'ops-success'}
+              aria-hidden="true"
+            />
           )}
           <div>
-            <div style={{ fontWeight: 650, fontSize: '13px', color: 'var(--foreground)' }}>
+            <div className={'ops-status-title'}>
               {loading && !data
                 ? 'Connecting to graph service...'
-                : unavailable
-                ? 'Operations telemetry unavailable'
-                : isDegraded
-                ? 'Workspace queue needs attention'
-                : 'Workspace queue telemetry available'}
+                : totalUnavailable
+                  ? 'Operations telemetry unavailable'
+                  : workerUnavailable
+                    ? 'Worker queue telemetry unavailable · partial telemetry active'
+                    : isDegraded
+                      ? 'Workspace queue needs attention'
+                      : 'Workspace queue telemetry available'}
             </div>
             {data && (
-              <div style={{ fontSize: '11px', color: 'var(--muted-foreground)', overflowWrap: 'anywhere' }}>
+              <div className={'ops-checked-at'}>
                 Checked at {new Date(data.checked_at).toLocaleTimeString()}
                 {data.workspace_id && (
-                  <> &bull; Workspace: <code title={data.workspace_id} style={{ display: 'inline-block', maxWidth: 'min(220px, 55vw)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom' }}>{data.workspace_id}</code></>
+                  <>
+                    {' '}
+                    &bull; Workspace:{' '}
+                    <code
+                      title={data.workspace_id}
+                      className={'ops-workspace-id'}
+                    >
+                      {data.workspace_id}
+                    </code>
+                  </>
                 )}
               </div>
             )}
@@ -551,14 +670,26 @@ export function OpsDashboard() {
         </div>
 
         {data && (
-          <div style={{ display: 'flex', gap: '16px', alignItems: 'center', fontSize: '11px', color: 'var(--muted-foreground)' }}>
+          <div className={'ops-status-meta'}>
             {bffDurationMs !== null && (
-              <div style={{ fontFamily: 'var(--font-geist-mono, monospace)', fontVariantNumeric: 'tabular-nums' }}>
-                BFF RTT: <strong style={{ color: 'var(--foreground)' }}>{bffDurationMs.toFixed(1)} ms</strong>
+              <div className={'ops-mono-number'}>
+                BFF RTT:{' '}
+                <strong className={'ops-foreground'}>
+                  {bffDurationMs.toFixed(1)} ms
+                </strong>
               </div>
             )}
             <div>
-              Status: <span style={{ fontWeight: 700, color: isDegraded ? '#d97706' : '#059669' }}>{(data.status || 'OK').toUpperCase()}</span>
+              Status:{' '}
+              <span
+                className={
+                  'ops-health-value' +
+                  ' ' +
+                  (isDegraded ? 'ops-warning' : 'ops-success')
+                }
+              >
+                {(data.status || 'OK').toUpperCase()}
+              </span>
             </div>
           </div>
         )}
@@ -571,10 +702,22 @@ export function OpsDashboard() {
             <div className="ops-metric-tile-label">
               <Activity size={12} aria-hidden="true" /> Subsystems
             </div>
-            <div className="ops-metric-tile-val" style={{ color: isDegraded ? '#d97706' : '#059669' }}>
-              {unavailable ? 'UNKNOWN' : isDegraded ? 'DEGRADED' : 'REPORTED'}
+            <div
+              className={
+                'ops-metric-tile-val' +
+                ' ' +
+                (isDegraded ? 'ops-warning' : 'ops-success')
+              }
+            >
+              {totalUnavailable
+                ? 'UNKNOWN'
+                : isDegraded
+                  ? 'DEGRADED'
+                  : 'REPORTED'}
             </div>
-            <div className="ops-metric-tile-sub">Config snapshot · not a live run</div>
+            <div className="ops-metric-tile-sub">
+              Config snapshot · not a live run
+            </div>
           </div>
 
           <div className="ops-metric-tile">
@@ -582,10 +725,12 @@ export function OpsDashboard() {
               <Layers size={12} aria-hidden="true" /> Active Jobs
             </div>
             <div className="ops-metric-tile-val">
-              {unavailable ? '—' : activeRunning + activeQueued}
+              {workerUnavailable ? '—' : activeRunning + activeQueued}
             </div>
             <div className="ops-metric-tile-sub">
-              {unavailable ? 'Queue metrics unavailable' : `${activeRunning} running · ${activeQueued} queued`}
+              {workerUnavailable
+                ? 'Queue metrics unavailable'
+                : `${activeRunning} running · ${activeQueued} queued`}
             </div>
           </div>
 
@@ -594,7 +739,7 @@ export function OpsDashboard() {
               <Cpu size={12} aria-hidden="true" /> Worker Bound
             </div>
             <div className="ops-metric-tile-val">
-              {ramLimitMb} <span style={{ fontSize: '13px', fontWeight: 500 }}>MB</span>
+              {ramLimitMb} <span className={'ops-metric-unit'}>MB</span>
             </div>
             <div className="ops-metric-tile-sub">
               {(timeoutMs / 1000).toFixed(0)}s timeout &bull; {cpuCores} core
@@ -606,10 +751,13 @@ export function OpsDashboard() {
               <ShieldCheck size={12} aria-hidden="true" /> Ingress Quota
             </div>
             <div className="ops-metric-tile-val">
-              {quotas ? rateLimitRpm : '—'} <span style={{ fontSize: '13px', fontWeight: 500 }}>RPM</span>
+              {quotas ? rateLimitRpm : '—'}{' '}
+              <span className={'ops-metric-unit'}>RPM</span>
             </div>
             <div className="ops-metric-tile-sub">
-              {quotas ? `${(maxRequestBytes / (1024 * 1024)).toFixed(0)} MB max payload` : 'Quota configuration unknown'}
+              {quotas
+                ? `${(maxRequestBytes / (1024 * 1024)).toFixed(0)} MB max payload`
+                : 'Quota configuration unknown'}
             </div>
           </div>
         </section>
@@ -617,52 +765,64 @@ export function OpsDashboard() {
 
       {/* Error alert */}
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: '12px 16px',
-            borderRadius: '8px',
-            background: 'color-mix(in oklab, #ef4444 12%, var(--card))',
-            border: '1px solid #ef444440',
-            color: '#b91c1c',
-            fontSize: '12px',
-            marginBottom: '16px',
-          }}
-        >
-          {error}
+        <div role="alert" className={'ops-error-banner'}>
+          <p>
+            {typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'Offline: reconnect to load telemetry. '
+              : /HTTP (502|503)/.test(error)
+                ? 'Service unavailable. '
+                : /HTTP 401/.test(error)
+                  ? 'Session expired: sign in again. '
+                  : ''}
+            {error}
+          </p>
+          <p>
+            Displayed records may be stale. Missing telemetry does not establish
+            a successful check.
+          </p>
+          <button
+            type="button"
+            className="wb-secondary-btn"
+            disabled={loading}
+            onClick={() => {
+              void fetchDashboard();
+            }}
+          >
+            Retry
+          </button>
         </div>
       )}
 
+      {!error && data && isDegraded && (
+        <output className="graph-service-notice">
+          <p>
+            Degraded telemetry: inspect subsystem status. This is not
+            verification evidence.
+          </p>
+          <button
+            type="button"
+            className="wb-secondary-btn"
+            disabled={loading}
+            onClick={() => {
+              void fetchDashboard();
+            }}
+          >
+            Retry
+          </button>
+        </output>
+      )}
       {/* Recovery Notice */}
       {recoveryResult && (
-        <output
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            padding: '12px 16px',
-            borderRadius: '8px',
-            background: 'color-mix(in oklab, #3b82f6 10%, var(--card))',
-            border: '1px solid #3b82f640',
-            color: 'var(--foreground)',
-            fontSize: '12px',
-            marginBottom: '16px',
-          }}
-        >
+        <output className={'ops-recovery-banner'}>
           <span>
-            Successfully swept queue. Recovered <strong>{recoveryResult.recovered_count}</strong> stuck or expired job(s).
+            Successfully swept queue. Recovered{' '}
+            <strong>{recoveryResult.recovered_count}</strong> stuck or expired
+            job(s).
           </span>
           <button
             type="button"
             onClick={() => setRecoveryResult(null)}
-            style={{
-              background: 'none',
-              border: 'none',
-              fontSize: '11px',
-              color: 'var(--muted-foreground)',
-              cursor: 'pointer',
-              textDecoration: 'underline',
-            }}
+            className={'ops-dismiss'}
           >
             Dismiss
           </button>
@@ -676,7 +836,11 @@ export function OpsDashboard() {
           <article className="ops-card">
             <div className="ops-card-header">
               <h2 className="ops-card-title">
-                <HardDrive size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                <HardDrive
+                  size={15}
+                  className={'ops-primary-icon'}
+                  aria-hidden="true"
+                />
                 Import Guard
               </h2>
               <span className={`ops-pill pill-${pillClass(importStatus)}`}>
@@ -684,7 +848,8 @@ export function OpsDashboard() {
               </span>
             </div>
             <p className="ops-card-desc">
-              Controls arXiv HTML paper fetching, payload size caps, and network boundaries.
+              Controls arXiv HTML paper fetching, payload size caps, and network
+              boundaries.
             </p>
             <dl className="ops-dl">
               <div className="ops-dl-row">
@@ -693,11 +858,19 @@ export function OpsDashboard() {
               </div>
               <div className="ops-dl-row">
                 <dt>Max HTML Size</dt>
-                <dd>{typeof maxHtmlBytes === 'number' ? `${(maxHtmlBytes / (1024 * 1024)).toFixed(0)} MB` : 'Unknown'}</dd>
+                <dd>
+                  {typeof maxHtmlBytes === 'number'
+                    ? `${(maxHtmlBytes / (1024 * 1024)).toFixed(0)} MB`
+                    : 'Unknown'}
+                </dd>
               </div>
               <div className="ops-dl-row">
                 <dt>SSRF Boundary</dt>
-                <dd>{importSub?.allowed_hosts ? 'Allowlist configured' : 'Unknown'}</dd>
+                <dd>
+                  {importSub?.allowed_hosts
+                    ? 'Allowlist configured'
+                    : 'Unknown'}
+                </dd>
               </div>
             </dl>
           </article>
@@ -706,7 +879,11 @@ export function OpsDashboard() {
           <article className="ops-card">
             <div className="ops-card-header">
               <h2 className="ops-card-title">
-                <Cpu size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                <Cpu
+                  size={15}
+                  className={'ops-primary-icon'}
+                  aria-hidden="true"
+                />
                 Checker Execution Bounds
               </h2>
               <span className={`ops-pill pill-${pillClass(checkerStatus)}`}>
@@ -714,7 +891,8 @@ export function OpsDashboard() {
               </span>
             </div>
             <p className="ops-card-desc">
-              Hard OS memory limits, CPU bounds, and execution deadlines for SymPy and Python workers.
+              Hard OS memory limits, CPU bounds, and execution deadlines for
+              SymPy and Python workers.
             </p>
             <dl className="ops-dl">
               <div className="ops-dl-row">
@@ -731,7 +909,9 @@ export function OpsDashboard() {
               </div>
               <div className="ops-dl-row">
                 <dt>Sandbox Engine</dt>
-                <dd>{sandboxAvailable ? 'Docker Container' : 'Host Process'}</dd>
+                <dd>
+                  {sandboxAvailable ? 'Docker Container' : 'Host Process'}
+                </dd>
               </div>
             </dl>
           </article>
@@ -740,64 +920,71 @@ export function OpsDashboard() {
           <article className="ops-card">
             <div className="ops-card-header">
               <h2 className="ops-card-title">
-                <Layers size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                <Layers
+                  size={15}
+                  className={'ops-primary-icon'}
+                  aria-hidden="true"
+                />
                 Job Queue &amp; Recovery
               </h2>
-              <span className={`ops-pill pill-${unavailable || stuckJobs > 0 ? 'degraded' : pillClass(workerStatus)}`}>
-                {unavailable ? 'Unavailable' : stuckJobs > 0 ? 'Degraded' : workerStatus}
+              <span
+                className={`ops-pill pill-${workerUnavailable || stuckJobs > 0 ? 'degraded' : pillClass(workerStatus)}`}
+              >
+                {workerUnavailable
+                  ? 'Unavailable'
+                  : stuckJobs > 0
+                    ? 'Degraded'
+                    : workerStatus}
               </span>
             </div>
             <p className="ops-card-desc">
-              Workspace job counters. Sweeping marks expired jobs failed without rerunning.
+              Workspace job counters. Sweeping marks expired jobs failed without
+              rerunning.
             </p>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(4, 1fr)',
-                gap: '8px',
-                margin: '4px 0',
-                textAlign: 'center',
-              }}
-            >
-              <div style={{ background: 'var(--accent)', padding: '6px', borderRadius: '6px' }}>
-                <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>Queued</div>
-                <div style={{ fontSize: '13px', fontWeight: 700, fontFamily: 'var(--font-geist-mono)' }}>
-                  {activeQueued}
+            <div className={'ops-queue-grid'}>
+              <div className={'ops-queue-tile'}>
+                <div className={'ops-tile-label'}>Queued</div>
+                <div className={'ops-tile-number'}>
+                  {workerUnavailable ? '—' : activeQueued}
                 </div>
               </div>
-              <div style={{ background: 'var(--accent)', padding: '6px', borderRadius: '6px' }}>
-                <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>Running</div>
-                <div style={{ fontSize: '13px', fontWeight: 700, fontFamily: 'var(--font-geist-mono)' }}>
-                  {activeRunning}
+              <div className={'ops-queue-tile'}>
+                <div className={'ops-tile-label'}>Running</div>
+                <div className={'ops-tile-number'}>
+                  {workerUnavailable ? '—' : activeRunning}
                 </div>
               </div>
-              <div style={{ background: 'var(--accent)', padding: '6px', borderRadius: '6px' }}>
-                <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>Finished</div>
-                <div style={{ fontSize: '13px', fontWeight: 700, fontFamily: 'var(--font-geist-mono)' }}>
-                  {finishedJobs}
+              <div className={'ops-queue-tile'}>
+                <div className={'ops-tile-label'}>Finished</div>
+                <div className={'ops-tile-number'}>
+                  {workerUnavailable ? '—' : finishedJobs}
                 </div>
               </div>
               <div
-                style={{
-                  background: stuckJobs > 0 ? '#ef444415' : 'var(--accent)',
-                  padding: '6px',
-                  borderRadius: '6px',
-                  border: stuckJobs > 0 ? '1px solid #ef444440' : 'none',
-                }}
+                className={
+                  'ops-stuck-tile' +
+                  ' ' +
+                  (stuckJobs > 0 ? 'ops-tile-alert' : 'ops-tile-neutral')
+                }
               >
-                <div style={{ fontSize: '10px', color: stuckJobs > 0 ? '#b91c1c' : 'var(--muted-foreground)' }}>
+                <div
+                  className={
+                    'ops-stuck-label' +
+                    ' ' +
+                    (stuckJobs > 0 ? 'ops-danger' : 'ops-muted')
+                  }
+                >
                   Stuck
                 </div>
                 <div
-                  style={{
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    fontFamily: 'var(--font-geist-mono)',
-                    color: stuckJobs > 0 ? '#b91c1c' : 'inherit',
-                  }}
+                  className={
+                    'ops-tile-number' +
+                    ' ' +
+                    (stuckJobs > 0 ? 'ops-danger' : 'ops-inherit')
+                  }
                 >
-                  {stuckJobs}
+                  {workerUnavailable ? '—' : stuckJobs}
                 </div>
               </div>
             </div>
@@ -805,10 +992,16 @@ export function OpsDashboard() {
             <button
               type="button"
               className="ops-recover-btn"
-              onClick={() => { void handleRecover(); }}
-              disabled={recovering || unavailable}
+              onClick={() => {
+                void handleRecover();
+              }}
+              disabled={recovering || workerUnavailable}
             >
-              <RefreshCw size={12} className={recovering ? 'animate-spin' : ''} aria-hidden="true" />
+              <RefreshCw
+                size={12}
+                className={recovering ? 'animate-spin' : ''}
+                aria-hidden="true"
+              />
               {recovering ? 'Sweeping Queue...' : 'Sweep & Recover Stuck Jobs'}
             </button>
           </article>
@@ -817,7 +1010,11 @@ export function OpsDashboard() {
           <article className="ops-card">
             <div className="ops-card-header">
               <h2 className="ops-card-title">
-                <ShieldCheck size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+                <ShieldCheck
+                  size={15}
+                  className={'ops-primary-icon'}
+                  aria-hidden="true"
+                />
                 Quotas &amp; Sanitization
               </h2>
               <span className={`ops-pill pill-${pillClass(quotasStatus)}`}>
@@ -825,7 +1022,8 @@ export function OpsDashboard() {
               </span>
             </div>
             <p className="ops-card-desc">
-              Protects API ingress with body payload ceilings, rate limits, and secret scrubbing.
+              Protects API ingress with body payload ceilings, rate limits, and
+              secret scrubbing.
             </p>
             <dl className="ops-dl">
               <div className="ops-dl-row">
@@ -848,236 +1046,229 @@ export function OpsDashboard() {
       {/* Workspace HTTP Latency & Reliability (P50 / P95 / P99) */}
       {data && httpTelemetry && (
         <section
-          className="ops-card"
           aria-labelledby="http-latency-heading"
-          style={{ marginTop: '16px', padding: '16px', gap: '12px' }}
+          className={'ops-card' + ' ' + 'ops-detail-card'}
         >
-          <div className="ops-card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div className={'ops-card-header' + ' ' + 'ops-detail-header'}>
             <h2 id="http-latency-heading" className="ops-card-title">
-              <Gauge size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+              <Gauge
+                size={15}
+                className={'ops-primary-icon'}
+                aria-hidden="true"
+              />
               Workspace HTTP Latency &amp; Reliability (P50 / P95 / P99)
             </h2>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                flexWrap: 'wrap',
-                fontSize: '11px',
-                fontFamily: 'var(--font-geist-mono, monospace)',
-                fontVariantNumeric: 'tabular-nums',
-                color: 'var(--muted-foreground)',
-              }}
-            >
+            <div className={'ops-http-meta'}>
               <span>
-                scope: <strong style={{ color: 'var(--foreground)' }}>{httpTelemetry.scope}</strong>
+                scope:{' '}
+                <strong className={'ops-foreground'}>
+                  {httpTelemetry.scope}
+                </strong>
               </span>
               <span>
-                window: <strong style={{ color: 'var(--foreground)' }}>{Math.round(httpTelemetry.window_seconds / 60)}m</strong>
+                window:{' '}
+                <strong className={'ops-foreground'}>
+                  {Math.round(httpTelemetry.window_seconds / 60)}m
+                </strong>
               </span>
               <span>
-                samples: <strong style={{ color: 'var(--foreground)' }}>{httpTelemetry.sample_count}</strong>
+                samples:{' '}
+                <strong className={'ops-foreground'}>
+                  {httpTelemetry.sample_count}
+                </strong>
               </span>
               {bffDurationMs !== null && (
                 <span>
-                  live BFF RTT: <strong style={{ color: 'var(--foreground)' }}>{bffDurationMs.toFixed(1)} ms</strong>
+                  live BFF RTT:{' '}
+                  <strong className={'ops-foreground'}>
+                    {bffDurationMs.toFixed(1)} ms
+                  </strong>
                 </span>
               )}
             </div>
           </div>
 
           {httpTelemetry.sample_count === 0 ? (
-            <div
-              style={{
-                padding: '12px',
-                borderRadius: '6px',
-                border: '1px dashed var(--border)',
-                fontSize: '12px',
-                color: 'var(--muted-foreground)',
-              }}
-            >
-              <strong style={{ color: 'var(--foreground)' }}>
-                No workspace requests recorded in the active {Math.round(httpTelemetry.window_seconds / 60)}-minute window yet.
+            <div className={'ops-empty-state'}>
+              <strong className={'ops-foreground'}>
+                No workspace requests recorded in the active{' '}
+                {Math.round(httpTelemetry.window_seconds / 60)}-minute window
+                yet.
               </strong>{' '}
-              Percentiles stay empty (—) until authenticated requests complete for this workspace.
+              Percentiles stay empty (—) until authenticated requests complete
+              for this workspace.
             </div>
           ) : (
             <>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-                  gap: '8px',
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                <div style={{ background: 'var(--accent)', padding: '8px 10px', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>P50 Latency</div>
-                  <div style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-geist-mono, monospace)' }}>
+              <div className={'ops-http-metrics'}>
+                <div className={'ops-http-tile'}>
+                  <div className={'ops-tile-label'}>P50 Latency</div>
+                  <div className={'ops-http-number'}>
                     {formatLatencyMs(httpTelemetry.p50_ms)}
                   </div>
                 </div>
-                <div style={{ background: 'var(--accent)', padding: '8px 10px', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>P95 Latency</div>
-                  <div style={{ fontSize: '14px', fontWeight: 700, fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                <div className={'ops-http-tile'}>
+                  <div className={'ops-tile-label'}>P95 Latency</div>
+                  <div className={'ops-http-number'}>
                     {formatLatencyMs(httpTelemetry.p95_ms)}
                   </div>
                 </div>
-                <div style={{ background: 'var(--accent)', padding: '8px 10px', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>P99 Latency</div>
+                <div className={'ops-http-tile'}>
+                  <div className={'ops-tile-label'}>P99 Latency</div>
                   <div
-                    style={{
-                      fontSize: '14px',
-                      fontWeight: 700,
-                      fontFamily: 'var(--font-geist-mono, monospace)',
-                      color: (httpTelemetry.p99_ms ?? 0) > 1000 ? '#d97706' : 'var(--foreground)',
-                    }}
+                    className={
+                      'ops-http-number' +
+                      ' ' +
+                      ((httpTelemetry.p99_ms ?? 0) > 1000
+                        ? 'ops-warning'
+                        : 'ops-foreground')
+                    }
                   >
                     {formatLatencyMs(httpTelemetry.p99_ms)}
                   </div>
                 </div>
-                <div style={{ background: 'var(--accent)', padding: '8px 10px', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>Error-Free Rate</div>
+                <div className={'ops-http-tile'}>
+                  <div className={'ops-tile-label'}>Error-Free Rate</div>
                   <div
-                    style={{
-                      fontSize: '14px',
-                      fontWeight: 700,
-                      fontFamily: 'var(--font-geist-mono, monospace)',
-                      color:
-                        (httpTelemetry.error_free_rate_pct ?? 100) < 95
-                          ? '#b91c1c'
-                          : '#059669',
-                    }}
+                    className={
+                      'ops-http-number' +
+                      ' ' +
+                      ((httpTelemetry.error_free_rate_pct ?? 100) < 95
+                        ? 'ops-danger'
+                        : 'ops-success')
+                    }
                   >
                     {httpTelemetry.error_free_rate_pct !== null
                       ? `${httpTelemetry.error_free_rate_pct.toFixed(1)}%`
                       : '—'}
                   </div>
                 </div>
-                <div style={{ background: 'var(--accent)', padding: '8px 10px', borderRadius: '6px' }}>
-                  <div style={{ fontSize: '10px', color: 'var(--muted-foreground)' }}>4xx / 5xx Errors</div>
+                <div className={'ops-http-tile'}>
+                  <div className={'ops-tile-label'}>4xx / 5xx Errors</div>
                   <div
-                    style={{
-                      fontSize: '14px',
-                      fontWeight: 700,
-                      fontFamily: 'var(--font-geist-mono, monospace)',
-                      color: httpTelemetry.error_5xx_count > 0 ? '#b91c1c' : 'var(--foreground)',
-                    }}
+                    className={
+                      'ops-http-number' +
+                      ' ' +
+                      (httpTelemetry.error_5xx_count > 0
+                        ? 'ops-danger'
+                        : 'ops-foreground')
+                    }
                   >
-                    {httpTelemetry.error_4xx_count} / {httpTelemetry.error_5xx_count}
+                    {httpTelemetry.error_4xx_count} /{' '}
+                    {httpTelemetry.error_5xx_count}
                   </div>
                 </div>
               </div>
 
               {httpTelemetry.routes.length > 0 && (
-                <div style={{ overflowX: 'auto' }}>
+                <div className={'ops-table-scroll'}>
                   <table
                     aria-label="Workspace HTTP route latency breakdown"
-                    style={{
-                      width: '100%',
-                      minWidth: '720px',
-                      tableLayout: 'fixed',
-                      borderCollapse: 'collapse',
-                      fontSize: '12px',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
+                    className={'ops-http-table'}
                   >
                     <colgroup>
-                      <col style={{ width: '9%' }} />
-                      <col style={{ width: '35%' }} />
-                      <col style={{ width: '10%' }} />
-                      <col style={{ width: '10%' }} />
-                      <col style={{ width: '10%' }} />
-                      <col style={{ width: '10%' }} />
-                      <col style={{ width: '16%' }} />
+                      <col className={'ops-column-9'} />
+                      <col className={'ops-column-35'} />
+                      <col className={'ops-column-10'} />
+                      <col className={'ops-column-10'} />
+                      <col className={'ops-column-10'} />
+                      <col className={'ops-column-10'} />
+                      <col className={'ops-column-16'} />
                     </colgroup>
                     <thead>
-                      <tr
-                        style={{
-                          borderBottom: '1px solid var(--border)',
-                          color: 'var(--muted-foreground)',
-                          fontSize: '11px',
-                          textAlign: 'left',
-                        }}
-                      >
-                        <th style={{ padding: '6px 8px', fontWeight: 600 }}>Method</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600 }}>Route</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600, textAlign: 'right' }}>Reqs</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600, textAlign: 'right' }}>Err %</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600, textAlign: 'right' }}>P50</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600, textAlign: 'right' }}>P95</th>
-                        <th style={{ padding: '6px 8px', fontWeight: 600, textAlign: 'right' }}>P99 Profile</th>
+                      <tr className={'ops-table-heading'}>
+                        <th className={'ops-http-heading'}>Method</th>
+                        <th className={'ops-http-heading'}>Route</th>
+                        <th className={'ops-http-heading-number'}>Reqs</th>
+                        <th className={'ops-http-heading-number'}>Err %</th>
+                        <th className={'ops-http-heading-number'}>P50</th>
+                        <th className={'ops-http-heading-number'}>P95</th>
+                        <th className={'ops-http-heading-number'}>
+                          P99 Profile
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       {httpTelemetry.routes.map((row) => {
                         const pctWidth =
-                          maxRouteP99 > 0 ? Math.min(100, Math.max(4, Math.round((row.p99_ms / maxRouteP99) * 100))) : 0;
+                          maxRouteP99 > 0
+                            ? Math.min(
+                                100,
+                                Math.max(
+                                  4,
+                                  Math.round((row.p99_ms / maxRouteP99) * 100),
+                                ),
+                              )
+                            : 0;
                         return (
                           <tr
                             key={`${row.method}:${row.route}`}
-                            style={{
-                              borderBottom: '1px solid color-mix(in oklab, var(--border) 60%, transparent)',
-                            }}
+                            className={'ops-table-row'}
                           >
                             <td
-                              style={{
-                                padding: '6px 8px',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                fontWeight: 600,
-                              }}
+                              data-label="Method"
+                              className={'ops-http-method'}
                             >
                               {row.method}
                             </td>
                             <td
+                              data-label="Route"
                               title={row.route}
-                              style={{
-                                padding: '6px 8px',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
+                              className={'ops-http-route'}
                             >
                               {row.route}
                             </td>
-                            <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                            <td
+                              data-label="Reqs"
+                              className={'ops-http-cell-number'}
+                            >
                               {row.request_count}
                             </td>
                             <td
-                              style={{
-                                padding: '6px 8px',
-                                textAlign: 'right',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                color: row.error_count > 0 ? '#b91c1c' : 'var(--muted-foreground)',
-                              }}
+                              data-label="Err %"
+                              className={
+                                'ops-http-cell-number' +
+                                ' ' +
+                                (row.error_count > 0
+                                  ? 'ops-danger'
+                                  : 'ops-muted')
+                              }
                             >
                               {row.error_rate_pct.toFixed(1)}%
                             </td>
-                            <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                            <td
+                              data-label="P50"
+                              className={'ops-http-cell-number'}
+                            >
                               {row.p50_ms.toFixed(1)} ms
                             </td>
-                            <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                            <td
+                              data-label="P95"
+                              className={'ops-http-cell-number'}
+                            >
                               {row.p95_ms.toFixed(1)} ms
                             </td>
-                            <td style={{ padding: '6px 8px', textAlign: 'right', fontFamily: 'var(--font-geist-mono, monospace)' }}>
-                              <div style={{ fontWeight: 600 }}>{row.p99_ms.toFixed(1)} ms</div>
+                            <td
+                              data-label="P99"
+                              className={'ops-http-cell-number'}
+                            >
+                              <div className={'ops-emphasis'}>
+                                {row.p99_ms.toFixed(1)} ms
+                              </div>
                               <div
                                 aria-hidden="true"
-                                style={{
-                                  height: '4px',
-                                  marginTop: '3px',
-                                  borderRadius: '2px',
-                                  background: 'var(--accent)',
-                                  overflow: 'hidden',
-                                }}
+                                className={'ops-bar-track'}
                               >
                                 <div
-                                  style={{
-                                    width: `${pctWidth}%`,
-                                    height: '100%',
-                                    background: row.p99_ms > 1000 ? '#d97706' : 'var(--primary)',
-                                  }}
+                                  className={
+                                    'ops-bar-fill' +
+                                    ' ' +
+                                    (row.p99_ms > 1000
+                                      ? 'ops-bg-warning'
+                                      : 'ops-bg-primary')
+                                  }
+                                  style={{ width: `${pctWidth}%` }}
+                                  aria-hidden="true"
                                 />
                               </div>
                             </td>
@@ -1096,95 +1287,70 @@ export function OpsDashboard() {
       {/* Dead-Letter & Reconciliation Ledger */}
       {data && (
         <section
-          className="ops-card"
           aria-labelledby="dead-letter-ledger-heading"
-          style={{ marginTop: '16px', padding: '16px', gap: '12px' }}
+          className={'ops-card' + ' ' + 'ops-detail-card'}
         >
-          <div className="ops-card-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <div className={'ops-card-header' + ' ' + 'ops-detail-header'}>
             <h2 id="dead-letter-ledger-heading" className="ops-card-title">
-              <Lock size={15} style={{ color: 'var(--primary)' }} aria-hidden="true" />
+              <Lock
+                size={15}
+                className={'ops-primary-icon'}
+                aria-hidden="true"
+              />
               Dead-Letter &amp; Reconciliation Ledger
             </h2>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                fontSize: '12px',
-                fontFamily: 'var(--font-geist-mono, monospace)',
-                fontVariantNumeric: 'tabular-nums',
-                color: 'var(--muted-foreground)',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <div className={'ops-ledger-meta'}>
+              <span className={'ops-ledger-count'}>
                 <span
                   aria-hidden="true"
-                  style={{
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '9999px',
-                    background: reconciliationDotColor('pending'),
-                  }}
+                  className={
+                    'ops-ledger-dot' + ' ' + reconciliationDotClass('pending')
+                  }
                 />
-                pending: <strong style={{ color: 'var(--foreground)' }}>{deadLetterPendingCount}</strong>
+                pending:{' '}
+                <strong className={'ops-foreground'}>
+                  {deadLetterPendingCount}
+                </strong>
               </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <span className={'ops-ledger-count'}>
                 <span
                   aria-hidden="true"
-                  style={{
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '9999px',
-                    background: reconciliationDotColor('quarantined'),
-                  }}
+                  className={
+                    'ops-ledger-dot' +
+                    ' ' +
+                    reconciliationDotClass('quarantined')
+                  }
                 />
-                quarantined: <strong style={{ color: 'var(--foreground)' }}>{deadLetterQuarantinedCount}</strong>
+                quarantined:{' '}
+                <strong className={'ops-foreground'}>
+                  {deadLetterQuarantinedCount}
+                </strong>
               </span>
             </div>
           </div>
 
-          <div
-            style={{
-              padding: '8px 12px',
-              borderRadius: '6px',
-              border: '1px solid var(--border)',
-              background: 'var(--accent)',
-              fontSize: '11px',
-              lineHeight: 1.45,
-              color: 'var(--muted-foreground)',
-            }}
-          >
-            <strong style={{ color: 'var(--foreground)', fontWeight: 600 }}>Safety invariants:</strong>{' '}
-            reservations (<code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>reserved_ms</code>) stay consumed (
-            <code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>retained</code>), uncertain{' '}
-            <code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>running</code> jobs cannot be auto-retried, and
-            recovery never promotes campaign winners.
+          <div className={'ops-safety-note'}>
+            <strong className={'ops-safety-title'}>Safety invariants:</strong>{' '}
+            reservations (<code className={'ops-mono'}>reserved_ms</code>) stay
+            consumed (<code className={'ops-mono'}>retained</code>), uncertain{' '}
+            <code className={'ops-mono'}>running</code> jobs cannot be
+            auto-retried, and recovery never promotes campaign winners.
           </div>
 
           {reconcileResult && (
-            <output
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                padding: '8px 12px',
-                borderRadius: '6px',
-                border: '1px solid var(--border)',
-                background: 'var(--card)',
-                fontSize: '12px',
-                color: 'var(--foreground)',
-              }}
-            >
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                Reconciled <code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>{reconcileResult.job_id}</code>{' '}
-                &rarr; <strong>{reconcileResult.reconciliation_status}</strong> ({reconcileResult.reserved_ms} ms{' '}
-                {reconcileResult.reservation_retained ? 'retained' : 'released'})
+            <output className={'ops-reconcile-result'}>
+              <span className={'ops-numeric'}>
+                Reconciled{' '}
+                <code className={'ops-mono'}>{reconcileResult.job_id}</code>{' '}
+                &rarr; <strong>{reconcileResult.reconciliation_status}</strong>{' '}
+                ({reconcileResult.reserved_ms} ms{' '}
+                {reconcileResult.reservation_retained ? 'retained' : 'released'}
+                )
                 {reconcileResult.authorized_retry_key && (
                   <>
                     {' '}
                     &bull; retry key:{' '}
-                    <code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                    <code className={'ops-mono'}>
                       {reconcileResult.authorized_retry_key}
                     </code>
                   </>
@@ -1193,7 +1359,7 @@ export function OpsDashboard() {
                   <>
                     {' '}
                     &bull; receipt:{' '}
-                    <code style={{ fontFamily: 'var(--font-geist-mono, monospace)' }}>
+                    <code className={'ops-mono'}>
                       {reconcileResult.reconciled_receipt_id}
                     </code>
                   </>
@@ -1203,14 +1369,7 @@ export function OpsDashboard() {
               <button
                 type="button"
                 onClick={() => setReconcileResult(null)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  fontSize: '11px',
-                  color: 'var(--muted-foreground)',
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                }}
+                className={'ops-dismiss'}
               >
                 Dismiss
               </button>
@@ -1218,183 +1377,130 @@ export function OpsDashboard() {
           )}
 
           {deadLetters.length === 0 ? (
-            <div
-              style={{
-                padding: '12px',
-                borderRadius: '6px',
-                border: '1px dashed var(--border)',
-                fontSize: '12px',
-                color: 'var(--muted-foreground)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              <strong style={{ color: 'var(--foreground)' }}>0 dead-letter jobs awaiting reconciliation</strong>
-              <span style={{ marginLeft: '8px' }}>
-                Swept jobs appear here for receipt inspection, quarantine, or queued-only retry authorization.
+            <div className={'ops-ledger-empty'}>
+              <strong className={'ops-foreground'}>
+                0 dead-letter jobs awaiting reconciliation
+              </strong>
+              <span className={'ops-empty-hint'}>
+                Swept jobs appear here for receipt inspection, quarantine, or
+                queued-only retry authorization.
               </span>
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table
-                style={{
-                  width: '100%',
-                  minWidth: '900px',
-                  tableLayout: 'fixed',
-                  borderCollapse: 'collapse',
-                  fontSize: '12px',
-                }}
-              >
+            <div className={'ops-table-scroll'}>
+              <table className={'ops-deadletter-table'}>
                 <colgroup>
-                  <col style={{ width: '19%' }} />
-                  <col style={{ width: '16%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '9%' }} />
-                  <col style={{ width: '16%' }} />
-                  <col style={{ width: '26%' }} />
+                  <col className={'ops-column-19'} />
+                  <col className={'ops-column-16'} />
+                  <col className={'ops-column-14'} />
+                  <col className={'ops-column-9'} />
+                  <col className={'ops-column-16'} />
+                  <col className={'ops-column-26'} />
                 </colgroup>
                 <thead>
-                  <tr
-                    style={{
-                      borderBottom: '1px solid var(--border)',
-                      color: 'var(--muted-foreground)',
-                      fontSize: '11px',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <th style={{ padding: '8px 10px', fontWeight: 600 }}>Job / Target</th>
-                    <th style={{ padding: '8px 10px', fontWeight: 600 }}>Operation</th>
-                    <th style={{ padding: '8px 10px', fontWeight: 600 }}>Prior State</th>
-                    <th style={{ padding: '8px 10px', fontWeight: 600, textAlign: 'right' }}>Budget</th>
-                    <th style={{ padding: '8px 10px', fontWeight: 600 }}>Status</th>
-                    <th style={{ padding: '8px 10px', fontWeight: 600 }}>Reconciliation</th>
+                  <tr className={'ops-table-heading'}>
+                    <th className={'ops-ledger-heading'}>Job / Target</th>
+                    <th className={'ops-ledger-heading'}>Operation</th>
+                    <th className={'ops-ledger-heading'}>Prior State</th>
+                    <th className={'ops-ledger-heading-number'}>Budget</th>
+                    <th className={'ops-ledger-heading'}>Status</th>
+                    <th className={'ops-ledger-heading'}>Reconciliation</th>
                   </tr>
                 </thead>
                 <tbody>
                   {deadLetters.map((job) => {
                     const isActionable =
-                      job.reconciliation_status === 'pending' || job.reconciliation_status === 'quarantined';
-                    const retryBlocked = job.prior_state !== 'queued' || !job.retry_eligible;
+                      job.reconciliation_status === 'pending' ||
+                      job.reconciliation_status === 'quarantined';
+                    const retryBlocked =
+                      job.prior_state !== 'queued' || !job.retry_eligible;
                     const isBusy = reconcilingJobId === job.job_id;
                     const rowValidation = validationByJob[job.job_id];
                     const priorLabel =
                       job.prior_state === 'queued'
                         ? 'queued'
                         : job.prior_state === 'running'
-                        ? 'running · uncertain'
-                        : 'unknown · uncertain';
-                    const truncateCellStyle = {
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap' as const,
-                    };
+                          ? 'running · uncertain'
+                          : 'unknown · uncertain';
 
                     return (
-                      <tr
-                        key={job.job_id}
-                        style={{
-                          borderBottom: '1px solid color-mix(in oklab, var(--border) 60%, transparent)',
-                          verticalAlign: 'top',
-                        }}
-                      >
+                      <tr key={job.job_id} className={'ops-ledger-row'}>
                         <td
-                          style={{
-                            padding: '8px 10px',
-                            fontFamily: 'var(--font-geist-mono, monospace)',
-                            fontVariantNumeric: 'tabular-nums slashed-zero',
-                          }}
+                          className={'ops-ledger-identity'}
+                          data-label="Job / Target"
                         >
-                          <div
-                            title={job.job_id}
-                            style={{ ...truncateCellStyle, color: 'var(--foreground)', fontWeight: 600 }}
-                          >
+                          <div title={job.job_id} className={'ops-job-id'}>
                             {job.job_id}
                           </div>
                           <div
                             title={job.target_uuid}
-                            style={{ ...truncateCellStyle, fontSize: '11px', color: 'var(--muted-foreground)' }}
+                            className={'ops-target-id'}
                           >
                             {job.target_uuid}
                           </div>
                         </td>
-                        <td style={{ padding: '8px 10px' }}>
+                        <td
+                          className={'ops-ledger-cell'}
+                          data-label="Operation"
+                        >
                           <div
                             title={job.operation}
-                            style={{ ...truncateCellStyle, color: 'var(--foreground)', fontWeight: 500 }}
+                            className={'ops-operation'}
                           >
                             {job.operation}
                           </div>
                           {job.failure_reason && (
                             <div
                               title={job.failure_reason}
-                              style={{
-                                ...truncateCellStyle,
-                                fontSize: '11px',
-                                color: 'var(--muted-foreground)',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                              }}
+                              className={'ops-failure-reason'}
                             >
                               {job.failure_reason}
                             </div>
                           )}
                         </td>
                         <td
-                          style={{
-                            padding: '8px 10px',
-                            fontFamily: 'var(--font-geist-mono, monospace)',
-                            whiteSpace: 'nowrap',
-                            color: job.prior_state === 'queued' ? 'var(--foreground)' : 'oklch(72% 0.13 75)',
-                          }}
+                          className={
+                            'ops-prior-state' +
+                            ' ' +
+                            (job.prior_state === 'queued'
+                              ? 'ops-foreground'
+                              : 'ops-warning')
+                          }
+                          data-label="Prior State"
                         >
                           {priorLabel}
                         </td>
                         <td
-                          style={{
-                            padding: '8px 10px',
-                            textAlign: 'right',
-                            fontFamily: 'var(--font-geist-mono, monospace)',
-                            fontVariantNumeric: 'tabular-nums',
-                            whiteSpace: 'nowrap',
-                          }}
+                          className={'ops-reserved-budget'}
+                          data-label="Budget"
                         >
-                          <div style={{ color: 'var(--foreground)', fontWeight: 600 }}>{job.reserved_ms} ms</div>
-                          <div style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
+                          <div className={'ops-safety-title'}>
+                            {job.reserved_ms} ms
+                          </div>
+                          <div className={'ops-small-muted'}>
                             {job.reservation_retained ? 'retained' : 'released'}
                           </div>
                         </td>
-                        <td style={{ padding: '8px 10px' }}>
-                          <div
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              maxWidth: '100%',
-                              fontFamily: 'var(--font-geist-mono, monospace)',
-                              color: 'var(--foreground)',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
+                        <td className={'ops-ledger-cell'} data-label="Status">
+                          <div className={'ops-reconciliation-status'}>
                             <span
                               aria-hidden="true"
-                              style={{
-                                width: '6px',
-                                height: '6px',
-                                borderRadius: '9999px',
-                                background: reconciliationDotColor(job.reconciliation_status),
-                                flexShrink: 0,
-                              }}
+                              className={
+                                'ops-ledger-dot' +
+                                ' ' +
+                                reconciliationDotClass(
+                                  job.reconciliation_status,
+                                )
+                              }
                             />
-                            <span style={truncateCellStyle}>{job.reconciliation_status}</span>
+                            <span className={'ops-truncate'}>
+                              {job.reconciliation_status}
+                            </span>
                           </div>
                           {job.authorized_retry_key && (
                             <div
                               title={job.authorized_retry_key}
-                              style={{
-                                ...truncateCellStyle,
-                                fontSize: '11px',
-                                color: 'var(--muted-foreground)',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                fontVariantNumeric: 'tabular-nums slashed-zero',
-                              }}
+                              className={'ops-ledger-reference'}
                             >
                               retry: {job.authorized_retry_key}
                             </div>
@@ -1402,31 +1508,36 @@ export function OpsDashboard() {
                           {job.reconciled_receipt_id && (
                             <div
                               title={job.reconciled_receipt_id}
-                              style={{
-                                ...truncateCellStyle,
-                                fontSize: '11px',
-                                color: 'var(--muted-foreground)',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                fontVariantNumeric: 'tabular-nums slashed-zero',
-                              }}
+                              className={'ops-ledger-reference'}
                             >
                               receipt: {job.reconciled_receipt_id}
                             </div>
                           )}
                         </td>
-                        <td style={{ padding: '8px 10px' }}>
+                        <td
+                          className={'ops-ledger-cell'}
+                          data-label="Reconciliation"
+                        >
                           {isActionable ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div className={'ops-reconcile-form'}>
                               <input
                                 type="text"
                                 aria-label={`Reconciliation rationale for ${job.job_id}`}
+                                aria-describedby={`rationale-hint-${job.job_id}`}
+                                aria-invalid={Boolean(rowValidation)}
                                 placeholder="Rationale (min 3 chars)"
                                 value={rationaleByJob[job.job_id] ?? ''}
                                 disabled={isBusy}
                                 onChange={(event) => {
                                   const nextValue = event.target.value;
-                                  setRationaleByJob((prev) => ({ ...prev, [job.job_id]: nextValue }));
-                                  if (nextValue.trim().length >= 3 && rowValidation) {
+                                  setRationaleByJob((prev) => ({
+                                    ...prev,
+                                    [job.job_id]: nextValue,
+                                  }));
+                                  if (
+                                    nextValue.trim().length >= 3 &&
+                                    rowValidation
+                                  ) {
                                     setValidationByJob((prev) => {
                                       const next = { ...prev };
                                       delete next[job.job_id];
@@ -1434,37 +1545,27 @@ export function OpsDashboard() {
                                     });
                                   }
                                 }}
-                                style={{
-                                  width: '100%',
-                                  padding: '4px 8px',
-                                  borderRadius: '6px',
-                                  border: '1px solid var(--border)',
-                                  background: 'var(--card)',
-                                  color: 'var(--foreground)',
-                                  fontSize: '12px',
-                                  boxSizing: 'border-box',
-                                }}
+                                className={'ops-rationale-input'}
                               />
+                              <small
+                                className="ops-rationale-hint"
+                                id={`rationale-hint-${job.job_id}`}
+                              >
+                                Min 3 chars required before submitting
+                              </small>
                               {rowValidation && (
-                                <div style={{ fontSize: '11px', color: 'oklch(58% 0.15 25)' }}>{rowValidation}</div>
+                                <div className={'ops-validation-error'}>
+                                  {rowValidation}
+                                </div>
                               )}
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                              <div className={'ops-reconcile-actions'}>
                                 <button
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => {
                                     void handleReconcile(job, 'quarantine');
                                   }}
-                                  style={{
-                                    padding: '4px 7px',
-                                    borderRadius: '6px',
-                                    border: '1px solid var(--border)',
-                                    background: 'var(--card)',
-                                    color: 'var(--foreground)',
-                                    fontSize: '11px',
-                                    fontWeight: 600,
-                                    cursor: isBusy ? 'not-allowed' : 'pointer',
-                                  }}
+                                  className={'ops-reconcile-button'}
                                 >
                                   Quarantine
                                 </button>
@@ -1472,18 +1573,12 @@ export function OpsDashboard() {
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => {
-                                    void handleReconcile(job, 'reconcile_receipt');
+                                    void handleReconcile(
+                                      job,
+                                      'reconcile_receipt',
+                                    );
                                   }}
-                                  style={{
-                                    padding: '4px 7px',
-                                    borderRadius: '6px',
-                                    border: '1px solid var(--border)',
-                                    background: 'var(--card)',
-                                    color: 'var(--foreground)',
-                                    fontSize: '11px',
-                                    fontWeight: 600,
-                                    cursor: isBusy ? 'not-allowed' : 'pointer',
-                                  }}
+                                  className={'ops-reconcile-button'}
                                 >
                                   Check Receipt
                                 </button>
@@ -1496,35 +1591,23 @@ export function OpsDashboard() {
                                       : 'Authorize retry for queued job'
                                   }
                                   onClick={() => {
-                                    void handleReconcile(job, 'authorize_retry');
+                                    void handleReconcile(
+                                      job,
+                                      'authorize_retry',
+                                    );
                                   }}
-                                  style={{
-                                    padding: '4px 7px',
-                                    borderRadius: '6px',
-                                    border: '1px solid var(--border)',
-                                    background: 'var(--card)',
-                                    color: retryBlocked ? 'var(--muted-foreground)' : 'var(--foreground)',
-                                    fontSize: '11px',
-                                    fontWeight: 600,
-                                    opacity: retryBlocked || isBusy ? 0.55 : 1,
-                                    cursor: retryBlocked || isBusy ? 'not-allowed' : 'pointer',
-                                  }}
+                                  className={'ops-reconcile-button'}
                                 >
                                   Authorize Retry
                                 </button>
                               </div>
                             </div>
                           ) : (
-                            <div
-                              style={{
-                                fontSize: '11px',
-                                color: 'var(--muted-foreground)',
-                                fontFamily: 'var(--font-geist-mono, monospace)',
-                                overflowWrap: 'anywhere',
-                              }}
-                            >
+                            <div className={'ops-reconciled-by'}>
                               {job.reconciled_by ?? 'operator'}
-                              {job.reconciled_at ? ` · ${job.reconciled_at}` : ''}
+                              {job.reconciled_at
+                                ? ` · ${job.reconciled_at}`
+                                : ''}
                             </div>
                           )}
                         </td>

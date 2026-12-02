@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ headers: vi.fn(), env: {
 vi.mock('next/headers', () => ({ headers: mocks.headers }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('cloudflare:workers', () => ({ env: mocks.env }));
-import { chatGPTSignInPath, chatGPTSignOutPath, getChatGPTUser } from '../app/chatgpt-auth';
+import { buildReturnPathWithSearch, chatGPTSignInPath, chatGPTSignOutPath, getChatGPTUser } from '../app/chatgpt-auth';
 
 afterEach(() => {
   mocks.env.APP_ENV = 'development';
@@ -62,3 +62,18 @@ it.each(['https://evil.test', '//evil.test', '/\\evil.test', '/signin-with-chatg
   expect(chatGPTSignInPath(path)).toBe('/signin-with-chatgpt?return_to=%2F');
   expect(chatGPTSignOutPath(path)).toBe('/signout-with-chatgpt?return_to=%2F');
 });
+
+it('preserves single, repeated and empty deep-link query values', () => {
+  expect(buildReturnPathWithSearch('/spec', { spec_id: 'spec_demo', paper_id: 'p1' }))
+    .toBe('/spec?spec_id=spec_demo&paper_id=p1');
+  expect(buildReturnPathWithSearch('/reports', { candidate_id: ['one', 'two'], mode: '', absent: undefined }))
+    .toBe('/reports?candidate_id=one&candidate_id=two&mode=');
+  expect(buildReturnPathWithSearch('/help')).toBe('/help');
+  expect(buildReturnPathWithSearch('/help', {})).toBe('/help');
+});
+it.each(['//evil.test', '/signin-with-chatgpt', '/signout-with-chatgpt', '/callback', '/\\evil.test'])(
+  'sanitizes the return pathname before appending query: %s', pathname => {
+    expect(buildReturnPathWithSearch(pathname, { paper_id: 'one' })).toBe('/?paper_id=one');
+    expect(chatGPTSignInPath(buildReturnPathWithSearch(pathname))).toBe('/signin-with-chatgpt?return_to=%2F');
+  },
+);

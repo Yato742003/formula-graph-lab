@@ -1165,6 +1165,7 @@ export default function Graph3DViewport({
           : 'No evidence node selected in 3D graph'}
       </div>
 
+      <div className="spatial-top-hud">
       <nav className="spatial-control-dock" aria-label="3D graph controls">
         <Button
           type="button"
@@ -1254,6 +1255,8 @@ export default function Graph3DViewport({
             Clear focus
           </Button>
         ) : null}
+      </div>
+
       </div>
 
       {isFullscreen ? (

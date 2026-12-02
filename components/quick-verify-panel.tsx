@@ -1,104 +1,67 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { renderFormulaHtml } from '@/lib/graph-formula-render';
+import {
+  buildQuickWorkbenchReport,
+  downloadTextReport,
+  type PaperProvenanceContext,
+  type QuickContractSummary,
+  type QuickVerifyVerdict,
+} from '@/lib/report-export';
 
-type DomainObligationItem = {
-  obligation_id: string;
-  predicate: string;
-  expression: string;
-  location: string;
-  status: string;
-  discharged_by?: string[];
-  conditions?: string[];
+export interface QuickVerifyPanelProps {
+  equation: string;
+  onReview: () => void;
+  contracts?: QuickContractSummary[];
+  paperProvenance?: PaperProvenanceContext;
+}
+
+type ChainStepDraft = {
+  id: string;
+  latex: string;
 };
 
-type ChainStepVerdict = {
-  step_index: number;
-  from_formula: string;
-  to_formula: string;
-  outcome: string;
-  error_code?: string | null;
-  domain_status?: string;
-  duration_ms: number;
-  witness?: unknown;
-  counterexample?: unknown;
-};
+function createChainStep(seq: number): ChainStepDraft {
+  return { id: `step-${seq}`, latex: '' };
+}
 
-type BinderAuditRow = {
-  name: string;
-  type_expr: string;
-  bin: 'SOURCE' | 'STANDING' | 'TYPING' | 'RULED' | 'EXCESS';
-  citation: string;
-};
-
-type LeanAuditReport = {
-  declaration_fidelity: 'PASS' | 'FAIL';
-  draft_allowlist: 'PASS' | 'FAIL';
-  proof_status: 'FROZEN_UNPROVED' | 'PROVED' | 'AUDIT_FAILED';
-  kernel_checked: boolean;
-  sorry_count: number;
-  binder_table: BinderAuditRow[];
-  bin_counts: Record<string, number>;
-  failure_reasons: string[];
-};
-
-type LeanExport = {
-  status: 'audited_draft' | 'unsupported';
-  theorem_name?: string | null;
-  lean_code?: string | null;
-  audit?: LeanAuditReport | null;
-  error_code?: string | null;
-  error_message?: string | null;
-};
-
-type InferredAssumption = {
-  symbol: string;
-  category: string;
-  domain: string;
-  shape?: (string | number)[] | null;
-  constraints?: string[];
-  source: string;
-  evidence_span?: string | null;
-};
-
-type Verdict = {
-  outcome: string;
-  scope?: string;
-  epistemic_track?: 'human_certified' | 'auto_inferred_exploratory';
-  inferred_assumptions?: InferredAssumption[];
-  persisted?: boolean;
-  error_code?: string | null;
-  reason_code?: string | null;
-  missing_symbols?: string[];
-  duration_ms?: number;
-  witness?: unknown;
-  counterexample?: unknown;
-  domain_status?: string;
-  domain_obligations?: DomainObligationItem[];
-  applied_assumptions?: string[];
-  failed_step_index?: number | null;
-  steps?: ChainStepVerdict[];
-  lean_export?: LeanExport;
-};
-
-export default function QuickVerifyPanel({ equation, onReview }: { equation: string; onReview: () => void }) {
+export default function QuickVerifyPanel({
+  equation,
+  onReview,
+  contracts,
+  paperProvenance,
+}: QuickVerifyPanelProps) {
   const [mode, setMode] = useState<'single' | 'chain'>('single');
   const [track, setTrack] = useState<'certified' | 'auto_inferred'>('certified');
   const [formula, setFormula] = useState('');
-  const [chainSteps, setChainSteps] = useState<string[]>(['', '']);
+  const nextStepSeq = useRef(3);
+  const [chainSteps, setChainSteps] = useState<ChainStepDraft[]>(() => [
+    createChainStep(1),
+    createChainStep(2),
+  ]);
   const [includeLean, setIncludeLean] = useState(false);
   const [busy, setBusy] = useState(false);
   const [copiedLean, setCopiedLean] = useState(false);
-  const [result, setResult] = useState<Verdict | null>(null);
+  const [exportNotice, setExportNotice] = useState('');
+  const [requestError, setRequestError] = useState('');
+  const [result, setResult] = useState<QuickVerifyVerdict | null>(null);
   const retryKey = useRef('');
+  const verifyHintId = useId();
 
-  const trimmedSteps = chainSteps.map(s => s.trim()).filter(Boolean);
+  const trimmedSteps = chainSteps.map(step => step.latex.trim()).filter(Boolean);
   const canRun = mode === 'single' ? Boolean(formula.trim()) : trimmedSteps.length > 0;
+  const verifyDisabledReason = !busy && !canRun
+    ? mode === 'chain'
+      ? 'Enter at least 1 derivation step to verify'
+      : 'Enter a proposed rewrite to verify'
+    : null;
 
   async function verify() {
     setBusy(true);
     setCopiedLean(false);
+    setExportNotice('');
+    setRequestError('');
     if (!retryKey.current) retryKey.current = crypto.randomUUID();
     try {
       const requestBody: Record<string, unknown> = mode === 'single'
@@ -114,34 +77,46 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
         headers: { 'content-type': 'application/json', 'idempotency-key': retryKey.current },
         body: JSON.stringify(requestBody),
       });
-      if (!response.ok) throw new Error();
-      const data = await response.json() as Verdict;
-      if (data.scope !== 'ad_hoc_check_not_frozen_campaign') throw new Error();
+      if (!response.ok) {
+        if (response.status === 503) {
+          throw new Error('Symbolic sandbox checks are unavailable or disabled in this environment; no verification was performed.');
+        }
+        const payload: unknown = await response.json().catch(() => null);
+        const code = payload && typeof payload === 'object' && 'error_code' in payload
+          && typeof payload.error_code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(payload.error_code)
+          ? ` (${payload.error_code})` : '';
+        throw new Error(`Symbolic check request failed${code}; no verification was performed. Retry or review the request.`);
+      }
+      const data = await response.json() as QuickVerifyVerdict;
+      if (data.scope !== 'ad_hoc_check_not_frozen_campaign') throw new Error('The check receipt could not be validated; no verified result is available.');
       setResult(data);
       retryKey.current = '';
-    } catch {
+    } catch (error) {
+      setRequestError(error instanceof Error && error.message ? error.message : 'The symbolic check could not be reached; no verification was performed. Retry when the service is available.');
       setResult({ outcome: 'unavailable' });
     } finally {
       setBusy(false);
     }
   }
 
-  function updateStep(index: number, value: string) {
-    setChainSteps(prev => prev.map((item, idx) => (idx === index ? value : item)));
+  function updateStep(id: string, value: string) {
+    setChainSteps(prev => prev.map(step => (step.id === id ? { ...step, latex: value } : step)));
     setResult(null);
     retryKey.current = '';
   }
 
   function addStep() {
     if (chainSteps.length >= 8) return;
-    setChainSteps(prev => [...prev, '']);
+    const nextStep = createChainStep(nextStepSeq.current);
+    nextStepSeq.current += 1;
+    setChainSteps(prev => [...prev, nextStep]);
     setResult(null);
     retryKey.current = '';
   }
 
-  function removeStep(index: number) {
+  function removeStep(id: string) {
     if (chainSteps.length <= 1) return;
-    setChainSteps(prev => prev.filter((_, idx) => idx !== index));
+    setChainSteps(prev => prev.filter(step => step.id !== id));
     setResult(null);
     retryKey.current = '';
   }
@@ -152,6 +127,26 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
       setCopiedLean(true);
     } catch {
       setCopiedLean(false);
+    }
+  }
+
+  function exportReport(format: 'md' | 'tex') {
+    const bundle = buildQuickWorkbenchReport({
+      equationId: equation,
+      paperProvenance,
+      contracts,
+      mode,
+      track,
+      proposedFormula: formula.trim() || undefined,
+      chainSteps: trimmedSteps.length > 0 ? trimmedSteps : undefined,
+      result,
+    });
+    if (format === 'md') {
+      downloadTextReport(`${bundle.filenameBase}.md`, bundle.markdown, 'text/markdown;charset=utf-8');
+      setExportNotice(`Exported ${bundle.filenameBase}.md`);
+    } else {
+      downloadTextReport(`${bundle.filenameBase}.tex`, bundle.latex, 'application/x-tex;charset=utf-8');
+      setExportNotice(`Exported ${bundle.filenameBase}.tex`);
     }
   }
 
@@ -207,12 +202,15 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
 
       {mode === 'single' ? (
         <>
-          <label>
+          <label htmlFor="quick-verify-rewrite">
             Proposed rewrite
             <textarea
+              id="quick-verify-rewrite"
+              name="proposed_rewrite"
               value={formula}
               maxLength={2048}
               disabled={busy}
+              placeholder={'Proposed rewrite e.g. \\frac{1}{\\sqrt{d_k}} Q K^\\top'}
               onChange={e => {
                 setFormula(e.target.value);
                 setResult(null);
@@ -227,26 +225,26 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
       ) : (
         <div className="quick-verify-chain-list">
           {chainSteps.map((step, index) => {
-            const stepPreview = renderFormulaHtml(step);
+            const stepPreview = renderFormulaHtml(step.latex);
             return (
-              <div key={index} className="quick-verify-chain-step">
+              <div key={step.id} className="quick-verify-chain-step">
                 <div className="quick-verify-chain-step-head">
-                  <label htmlFor={`qv-step-${index}`}>Step {index + 1}</label>
+                  <label htmlFor={`qv-step-${step.id}`}>Step {index + 1}</label>
                   {chainSteps.length > 1 && (
-                    <button type="button" disabled={busy} onClick={() => removeStep(index)}>
+                    <button type="button" disabled={busy} onClick={() => removeStep(step.id)}>
                       Remove
                     </button>
                   )}
                 </div>
                 <input
-                  id={`qv-step-${index}`}
-                  value={step}
+                  id={`qv-step-${step.id}`}
+                  value={step.latex}
                   maxLength={2048}
                   disabled={busy}
                   placeholder={`Intermediate or target expression E_${index + 1}`}
-                  onChange={e => updateStep(index, e.target.value)}
+                  onChange={e => updateStep(step.id, e.target.value)}
                 />
-                {step && stepPreview && (
+                {step.latex && stepPreview && (
                   <div className="inspector-latex-math" dangerouslySetInnerHTML={{ __html: stepPreview }} />
                 )}
               </div>
@@ -260,8 +258,10 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
         </div>
       )}
 
-      <label className="quick-verify-lean-toggle">
+      <label className="quick-verify-lean-toggle" htmlFor="quick-verify-include-lean">
         <input
+          id="quick-verify-include-lean"
+          name="include_lean_export"
           type="checkbox"
           checked={includeLean}
           disabled={busy || track === 'auto_inferred'}
@@ -274,9 +274,41 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
         </span>
       </label>
 
-      <button type="button" disabled={busy || !canRun} onClick={() => void verify()}>
+      <button
+        type="button"
+        disabled={busy || !canRun}
+        aria-describedby={verifyDisabledReason ? verifyHintId : undefined}
+        onClick={() => void verify()}
+      >
         {busy ? 'Checking…' : mode === 'chain' ? 'Verify Chain in Sandbox' : 'Verify in Sandbox'}
       </button>
+      {verifyDisabledReason && (
+        <p id={verifyHintId} className="m-0 text-[11px] text-muted-foreground">
+          {verifyDisabledReason}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="wb-secondary-btn"
+          disabled={busy}
+          onClick={() => exportReport('md')}
+        >
+          Export .md
+        </button>
+        <button
+          type="button"
+          className="wb-secondary-btn"
+          disabled={busy}
+          onClick={() => exportReport('tex')}
+        >
+          Export .tex
+        </button>
+      </div>
+      {exportNotice ? (
+        <p className="m-0 text-[11px] text-muted-foreground">{exportNotice}</p>
+      ) : null}
 
       {result && (
         <div aria-live="polite">
@@ -306,6 +338,12 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
                 </div>
               )}
               <button type="button" onClick={onReview}>Review &amp; Lock in Batch Review</button>
+            </div>
+          )}
+          {result.outcome === 'unavailable' && requestError && (
+            <div role="alert">
+              <p>{requestError}</p>
+              <button type="button" disabled={busy || !canRun} onClick={() => void verify()}>Retry</button>
             </div>
           )}
           {reason && <p>{reason} {result.missing_symbols?.join(', ')}</p>}
@@ -375,20 +413,22 @@ export default function QuickVerifyPanel({ equation, onReview }: { equation: str
                     </div>
                   )}
                   {result.lean_export.audit && result.lean_export.audit.binder_table.length > 0 && (
-                    <table className="quick-verify-binder-table">
-                      <thead>
-                        <tr><th>Binder</th><th>Type</th><th>Bin</th></tr>
-                      </thead>
-                      <tbody>
-                        {result.lean_export.audit.binder_table.map((row, idx) => (
-                          <tr key={`${row.name}-${idx}`}>
-                            <td><code>{row.name}</code></td>
-                            <td><code>{row.type_expr}</code></td>
-                            <td><code>{row.bin}</code></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div className="quick-verify-binder-wrap">
+                      <table className="quick-verify-binder-table">
+                        <thead>
+                          <tr><th>Binder</th><th>Type</th><th>Bin</th></tr>
+                        </thead>
+                        <tbody>
+                          {result.lean_export.audit.binder_table.map((row, idx) => (
+                            <tr key={`${row.name}-${idx}`}>
+                              <td><code>{row.name}</code></td>
+                              <td><code>{row.type_expr}</code></td>
+                              <td><code>{row.bin}</code></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                   {result.lean_export.lean_code && (
                     <>

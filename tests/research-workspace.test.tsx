@@ -855,7 +855,7 @@ describe('provenance inspector', () => {
     expect(first.container.querySelector('.research-grid')?.classList.contains('is-compat-view')).toBe(true);
     const badge = await screen.findByText('historical compatible');
     expect(badge).toBeTruthy();
-    expect(badge.className).not.toContain('bg-emerald-600');
+    expect(badge.className).not.toMatch(/bg-emerald-[67]00/);
     expect(screen.getAllByText('compatibility-policy.v2')).toHaveLength(2);
     expect(screen.queryByText(/^compatible$/)).toBeNull();
     expect(screen.getByText('historical unknown')).toBeTruthy();
@@ -867,7 +867,7 @@ describe('provenance inspector', () => {
     expect(second.container.querySelector('.research-grid')?.classList.contains('is-compat-view')).toBe(true);
     const remountBadge = await screen.findByText('historical compatible');
     expect(remountBadge).toBeTruthy();
-    expect(remountBadge.className).not.toContain('bg-emerald-600');
+    expect(remountBadge.className).not.toMatch(/bg-emerald-[67]00/);
     await user.click(screen.getByRole('tab', { name: /Lineage Graph/i }));
     expect(second.container.querySelector('.research-grid')?.classList.contains('is-compat-view')).toBe(false);
   });
@@ -888,5 +888,127 @@ describe('provenance inspector', () => {
     expect(graphStatus?.textContent).toContain('No saved graph yet');
     expect(screen.queryByText('Foundational Transformer Architecture')).toBeNull();
     expect(screen.queryByText('identity_tensor_binding')).toBeNull();
+  });
+});
+
+describe('unified inspector header and focus outline (UI-17)', () => {
+  it('renders sticky .wb-inspector-header above .wb-inspector-body on stage="graph" without duplicate headings', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        requestUrl(input) === '/api/graph'
+          ? jsonResponse(emptyGraph)
+          : jsonResponse({ items: [], total: 0, indexed_papers: [] }),
+      ),
+    );
+    const user = userEvent.setup();
+    const { container } = render(
+      <ResearchWorkspace
+        user={{ displayName: 'Researcher', email: 'researcher@example.com' }}
+        stage="graph"
+      />,
+    );
+
+    const inspector = container.querySelector('#formula-inspector');
+    expect(inspector).toBeTruthy();
+
+    const header = inspector?.querySelector(':scope > .wb-inspector-header');
+    const body = inspector?.querySelector(':scope > .wb-inspector-body');
+    expect(header).toBeTruthy();
+    expect(body).toBeTruthy();
+    expect(header?.nextElementSibling).toBe(body);
+
+    expect(header?.querySelector('.wb-inspector-title')?.textContent).toBeTruthy();
+    expect(header?.querySelector('.type-token')).toBeTruthy();
+    expect(inspector?.querySelector('.panel-heading.inspector-heading')).toBeNull();
+
+    const collapseBtn = within(header as HTMLElement).getByRole('button', {
+      name: 'Collapse inspector',
+    });
+    await user.click(collapseBtn);
+    expect(inspector?.classList.contains('is-collapsed')).toBe(true);
+    expect(container.querySelector('.wb-shell')?.classList.contains('is-right-collapsed')).toBe(
+      true,
+    );
+  });
+
+  it('renders sticky .wb-inspector-header on stage="compatibility" with 6-gate policy inside .wb-inspector-body', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        requestUrl(input) === '/api/graph'
+          ? jsonResponse(emptyGraph)
+          : jsonResponse({ items: [], total: 0, indexed_papers: [] }),
+      ),
+    );
+    const { container } = render(
+      <ResearchWorkspace
+        user={{ displayName: 'Researcher', email: 'researcher@example.com' }}
+        stage="compatibility"
+      />,
+    );
+
+    const inspector = container.querySelector('#formula-inspector');
+    expect(inspector).toBeTruthy();
+
+    const header = inspector?.querySelector(':scope > .wb-inspector-header');
+    const body = inspector?.querySelector(':scope > .wb-inspector-body');
+    expect(header).toBeTruthy();
+    expect(body).toBeTruthy();
+    expect(header?.nextElementSibling).toBe(body);
+
+    expect(
+      within(header as HTMLElement).getByRole('button', { name: 'Collapse inspector' }),
+    ).toBeTruthy();
+    expect(inspector?.querySelector('.panel-heading.inspector-heading')).toBeNull();
+    expect(within(body as HTMLElement).getByText('6-gate compatibility policy')).toBeTruthy();
+  });
+
+  it('uses visible focus-visible outline classes instead of focus:outline-hidden on lineage assertion buttons', async () => {
+    const sourceHash = 'a'.repeat(64);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = requestUrl(input);
+        if (url === '/api/graph') return jsonResponse(emptyGraph);
+        if (url === '/api/research/lineage/coverage') return jsonResponse({ indexed_papers: [] });
+        if (url === '/api/research/compatibility?limit=100') {
+          return jsonResponse({ items: [], total: 0 });
+        }
+        if (url === '/api/research/lineage?limit=100') {
+          return jsonResponse({
+            total: 1,
+            items: [
+              {
+                assertion_id: 'assertion-focus-1',
+                relation_type: 'mathematical_derivation',
+                status: 'asserted',
+                source: { id: 'eq-a', version: 1 },
+                target: { id: 'eq-b', version: 1 },
+                evidence: [{ source_entity_id: 'source-1', anchor: 'S1.E1', source_hash: sourceHash }],
+                description: 'Focus visibility check assertion',
+              },
+            ],
+          });
+        }
+        return jsonResponse({ items: [], total: 0 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(
+      <ResearchWorkspace
+        user={{ displayName: 'Researcher', email: 'researcher@example.com' }}
+      />,
+    );
+    await user.click(screen.getByRole('tab', { name: /Lineage Graph/i }));
+
+    const assertionButton = await screen.findByRole('button', {
+      name: /mathematical derivation/i,
+    });
+    expect(assertionButton.className).not.toContain('focus:outline-hidden');
+    expect(assertionButton.className).toContain('focus-visible:outline-2');
+    expect(assertionButton.className).toContain('focus-visible:outline-offset-2');
+    expect(assertionButton.className).toContain('focus-visible:outline-[var(--ring)]');
   });
 });

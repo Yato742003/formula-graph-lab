@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import QuickVerifyPanel from './quick-verify-panel';
+import type { PaperProvenanceContext, QuickContractSummary } from '@/lib/report-export';
 import type { ReviewedContractInput } from '@/lib/server/contract-review';
 
 type ContextHint = {
@@ -27,18 +28,41 @@ type Row = {symbol: string; value: ReviewedContractInput; shape: string; selecte
 const categories = ['scalar', 'vector', 'matrix', 'tensor', 'function', 'distribution', 'index'];
 const domains = ['real', 'positive', 'non_negative', 'complex', 'integer'];
 
-export default function BatchContractReviewPanel({equation}: {equation: string}) {
+export interface BatchContractReviewPanelProps {
+  equation: string;
+  paperProvenance?: PaperProvenanceContext;
+  onContractsApproved?: () => void;
+  onContractsLoaded?: (summaries: QuickContractSummary[]) => void;
+}
+
+export default function BatchContractReviewPanel({
+  equation,
+  paperProvenance,
+  onContractsApproved,
+  onContractsLoaded,
+}: BatchContractReviewPanelProps) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [rationale, setRationale] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [revision, refresh] = useState(0);
   const previous = useRef({body: '', key: ''});
+  const hasRowsRef = useRef(false);
+  const onContractsLoadedRef = useRef(onContractsLoaded);
+  useEffect(() => {
+    onContractsLoadedRef.current = onContractsLoaded;
+  }, [onContractsLoaded]);
+  const approveHintId = useId();
+  useEffect(() => {
+    hasRowsRef.current = rows.length > 0;
+  }, [rows.length]);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     async function load() {
+      if (hasRowsRef.current) setRefreshing(true);
       try {
         const response = await fetch('/api/contract-reviews/batch?equation_uuid=' + equation,
           {signal: controller.signal});
@@ -60,14 +84,35 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
             approved, confidence: inferred.inference_confidence,
             contextHint: context_hint ?? null, w3cIntent: w3c_intent ?? null};
         });
-        if (!controller.signal.aborted) { setRows(next); setNotice(next.length ? '' : 'No symbols in this equation.'); }
+        if (!controller.signal.aborted) {
+          setRows(next);
+          setNotice(next.length ? '' : 'No symbols in this equation.');
+          onContractsLoadedRef.current?.(next.map(row => ({
+            symbol: row.symbol,
+            category: row.value.category,
+            domain: row.value.domain,
+            shape: row.shape || (row.value.shape?.join(', ') ?? ''),
+            constraints: row.value.constraints,
+            approved: row.approved,
+            confidence: row.confidence,
+            w3cIntent: row.w3cIntent,
+          })));
+        }
       } catch { if (!controller.signal.aborted) {setRows([]); setNotice('Could not load symbol contracts.');} }
+      finally { if (!controller.signal.aborted) setRefreshing(false); }
     }
     void load();
     return () => controller.abort();
   }, [equation, open, revision]);
 
   const count = rows.filter(row => row.selected).length;
+  const approveDisabledReason = !count
+    ? 'Select at least 1 symbol to approve'
+    : count > 32
+      ? 'Select at most 32 symbols per batch'
+      : rationale.trim().length < 3
+        ? 'Add a rationale (>= 3 chars) to approve'
+        : null;
   const hasContextHints = rows.some(row => Boolean(row.contextHint));
   function update(index: number, changes: Partial<Row>) {
     setRows(current => current.map((row, i) => i === index ? {...row, ...changes} : row));
@@ -115,15 +160,30 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
         headers: {'content-type': 'application/json', 'idempotency-key': previous.current.key}});
       if (!response.ok) throw new Error();
       previous.current.body = '';
-      setRows([]);
       refresh(n => n + 1);
+      onContractsApproved?.();
     } catch { setNotice('Approval failed. Review the values and retry.'); }
     finally { setBusy(false); }
   }
+  const contractSummaries: QuickContractSummary[] = rows.map(row => ({
+    symbol: row.symbol,
+    category: row.value.category,
+    domain: row.value.domain,
+    shape: row.shape || (row.value.shape?.join(', ') ?? ''),
+    constraints: row.value.constraints,
+    approved: row.approved,
+    confidence: row.confidence,
+    w3cIntent: row.w3cIntent,
+  }));
   return <><section id="batch-contract-review" className="inspector-section inspector-contracts">
-    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Batch Review</button>
-    {open && <fieldset disabled={busy}>
+    <button type="button" aria-expanded={open} onClick={() => { if (open) setRefreshing(false); setOpen(!open); }}>Batch Review</button>
+    {open && <fieldset disabled={busy || refreshing}>
       <legend>Symbol contracts</legend>
+      {refreshing && (
+        <output className="m-0 text-[11px] text-muted-foreground">
+          Refreshing symbol contracts…
+        </output>
+      )}
       {rows.length > 0 && <>
         <div>{['Scalar reals','Positive scalars','Attention Q/K/V','Probability weights'].map(name =>
           <button type="button" key={name} onClick={() => preset(name)}>{name}</button>)}
@@ -131,8 +191,10 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
             <button type="button" onClick={applyContextHints}>Apply Context Hints</button>
           )}
         </div>
-        {rows.map((row, i) => <fieldset key={row.symbol}><legend>
-          <label><input type="checkbox" checked={row.selected} onChange={e => update(i, {selected: e.target.checked})}/>
+        {rows.map((row, i) => {
+          const slug = `${i}-${row.symbol.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+          return <fieldset key={row.symbol}><legend>
+          <label><input id={`batch-select-${slug}`} name={`select_${slug}`} type="checkbox" checked={row.selected} onChange={e => update(i, {selected: e.target.checked})}/>
             {row.symbol}</label> · {row.approved ? 'Reviewed' : 'Draft · ' + row.confidence.toFixed(2)}</legend>
           {(row.contextHint || row.w3cIntent) && (
             <div className="batch-review-hint">
@@ -144,20 +206,30 @@ export default function BatchContractReviewPanel({equation}: {equation: string})
             </div>
           )}
           {(['category','domain'] as const).map(field => <label key={field}>{field}
-            <select value={row.value[field]} onChange={e => update(i, {approved: false,
+            <select id={`batch-${field}-${slug}`} name={`${field}_${slug}`} value={row.value[field]} onChange={e => update(i, {approved: false,
               value: {...row.value, [field]: e.target.value}})}>
               {Array.from(new Set([row.value[field], ...(field === 'category' ? categories : domains)])).map(v =>
                 <option key={v}>{v}</option>)}</select></label>)}
-          <label>Shape<input value={row.shape} onChange={e => update(i, {approved: false, shape: e.target.value})}/></label>
-        </fieldset>)}
-        <label>Rationale<input value={rationale} maxLength={500} onChange={e => setRationale(e.target.value)}/></label>
-        <button type="button" disabled={!count || count > 32 || rationale.trim().length < 3}
+          <label>Shape<input id={`batch-shape-${slug}`} name={`shape_${slug}`} value={row.shape} placeholder="Shape e.g. n, d" onChange={e => update(i, {approved: false, shape: e.target.value})}/></label>
+        </fieldset>;
+        })}
+        <label>Rationale<input id="batch-review-rationale" name="batch_review_rationale" value={rationale} maxLength={500} placeholder="e.g. Verified against Section 3.2 definitions" onChange={e => setRationale(e.target.value)}/></label>
+        <button type="button" disabled={Boolean(approveDisabledReason)}
+          aria-describedby={approveDisabledReason ? approveHintId : undefined}
           onClick={() => void approve()}>Approve {count} reviewed contracts</button>
+        {approveDisabledReason && (
+          <p id={approveHintId} className="m-0 text-[11px] text-muted-foreground">
+            {approveDisabledReason}
+          </p>
+        )}
       </>}
       <output>{notice}</output>
     </fieldset>}
-  </section><QuickVerifyPanel equation={equation} onReview={() => {
+  </section><QuickVerifyPanel equation={equation} contracts={contractSummaries} paperProvenance={paperProvenance} onReview={() => {
     setOpen(true);
-    document.getElementById('batch-contract-review')?.scrollIntoView({block:'nearest'});
+    const target = document.getElementById('batch-contract-review');
+    if (typeof target?.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
   }}/></>;
 }

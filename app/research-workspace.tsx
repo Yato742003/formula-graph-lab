@@ -2,13 +2,17 @@
 
 import Link from 'next/link';
 import BatchContractReviewPanel from '@/components/batch-contract-review-panel';
+import type { PaperProvenanceContext } from '@/lib/report-export';
 import ProblemSpecPanel from './problem-spec-panel';
 import ResearchCreatePanel from './research-create-panel';
 import ResearchMovePanel from './research-move-panel';
 import StageNav, {
+  type QuickFlowStep,
   WorkbenchLeftSpine,
+  WorkbenchModeSwitcher,
   useIsMobileViewport,
   useSampleWalkthrough,
+  useWorkbenchMode,
   useWorkbenchStageShortcuts,
   useWorkspaceLocation,
   withContext,
@@ -95,6 +99,7 @@ type ResearchWorkspaceProps = {
     email: string;
   };
   stage?: 'graph' | 'spec' | 'compatibility';
+  initialMode?: 'quick' | 'campaign';
 };
 
 type InspectorRecord = {
@@ -670,9 +675,11 @@ function LineageSourceRefs({
   );
 }
 
-export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProps) {
+export default function ResearchWorkspace({ user, stage, initialMode }: ResearchWorkspaceProps) {
   const { params: workspaceParams } = useWorkspaceLocation();
   const { walkthroughEnabled, setWalkthrough } = useSampleWalkthrough();
+  const { mode: workbenchMode, setWorkbenchMode } = useWorkbenchMode(stage, initialMode);
+  const isQuickGraph = stage === 'graph' && workbenchMode === 'quick';
   useWorkbenchStageShortcuts(workspaceParams);
   const helpHref = withContext('/help', workspaceParams);
   const opsHref = withContext('/ops', workspaceParams);
@@ -686,6 +693,8 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     useState<EvidenceGraphSnapshotResponse | null>(null);
   const [isGraphLoading, setIsGraphLoading] = useState(false);
   const [graphNotice, setGraphNotice] = useState('Loading saved evidence…');
+  const [graphFailure, setGraphFailure] = useState<string | null>(null);
+  const graphLoadTarget = useRef<{ id: string; version?: number } | undefined>(undefined);
   const [selectedSearchHit, setSelectedSearchHit] =
     useState<EvidenceSearchHit | null>(null);
   const [localTex, setLocalTex] = useState(false);
@@ -716,9 +725,36 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     },
     [isMobileViewport],
   );
-  const [isRightCollapsed, setIsRightCollapsed] = useState(false);
+  const [rightCollapsedOverride, setRightCollapsedOverride] = useState<boolean | null>(null);
+  const isRightCollapsed = rightCollapsedOverride ?? isMobileViewport;
+  const setIsRightCollapsed = useCallback((next: boolean | ((previous: boolean) => boolean)) => {
+    setRightCollapsedOverride(previous => typeof next === 'function' ? next(previous ?? isMobileViewport) : next);
+  }, [isMobileViewport]);
+  const inspectorFocusRequested = useRef(false);
+  useEffect(() => {
+    if (!isRightCollapsed && inspectorFocusRequested.current) {
+      inspectorFocusRequested.current = false;
+      const inspector = document.getElementById('formula-inspector');
+      inspector?.scrollIntoView?.({ block: 'nearest' });
+      inspector?.focus({ preventScroll: true });
+    }
+  }, [isRightCollapsed]);
+  const openInspector = useCallback(() => {
+    if (!isRightCollapsed) {
+      const inspector = document.getElementById('formula-inspector');
+      inspector?.scrollIntoView?.({ block: 'nearest' });
+      inspector?.focus({ preventScroll: true });
+    } else {
+      inspectorFocusRequested.current = true;
+      setIsRightCollapsed(false);
+    }
+  }, [isRightCollapsed, setIsRightCollapsed]);
   const [isZenMode, setIsZenMode] = useState(false);
   const [isImportExpanded, setIsImportExpanded] = useState(false);
+  const [acceptedContractsByEq, setAcceptedContractsByEq] = useState<
+    Record<string, Record<string, { category: string; shape: string }>>
+  >({});
+  const [contractSyncTick, setContractSyncTick] = useState(0);
   const researchMoveRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -740,7 +776,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
       setIsRightCollapsed(next);
       return next;
     });
-  }, [setIsLeftCollapsed]);
+  }, [setIsLeftCollapsed, setIsRightCollapsed]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -789,7 +825,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed]);
+  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed, setIsRightCollapsed]);
 
   useEffect(() => {
     if (!isImporting) return;
@@ -1222,13 +1258,91 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     graphSnapshot?.paper?.paper_id ?? imported?.paper.paper_id ?? '1706.03762';
   const paperVersion =
     graphSnapshot?.paper?.version ?? imported?.paper.version ?? 7;
+  const equationPaper = selectedEvidence && graphSnapshot?.paper?.paper_id === selectedEvidence.paper_id &&
+    graphSnapshot.paper.version === selectedEvidence.version ? graphSnapshot.paper : undefined;
+  const equationImport = selectedEvidence && imported?.paper.paper_id === selectedEvidence.paper_id &&
+    imported.paper.version === selectedEvidence.version ? imported.paper : undefined;
+  const equationVersionNode = selectedEvidence ? evidenceNodes.find(node => node.kind === 'PaperVersion' &&
+    node.paper_id === selectedEvidence.paper_id && node.version === selectedEvidence.version) : undefined;
+  const equationSource = equationPaper ?? equationImport;
+  const paperProvenance: PaperProvenanceContext | undefined = selectedEvidence?.kind === 'Equation' ? {
+    paperId: selectedEvidence.paper_id,
+    version: String(selectedEvidence.version ?? 'unknown'),
+    title: equationSource?.title ?? payloadString(equationVersionNode?.payload ?? {}, ['title'], ''),
+    sourceUrl: equationSource?.source_url ?? payloadString(equationVersionNode?.payload ?? {}, ['source_url'], ''),
+    sourceSha256: equationSource?.source_sha256 ?? payloadString(equationVersionNode?.payload ?? {}, ['source_sha256'], ''),
+    equationLabel: graphNodeLabel(selectedEvidence),
+    equationLatex: graphNodeExpression(selectedEvidence),
+    anchor: payloadString(selectedEvidence.payload, ['anchor', 'source_anchor'], ''),
+    section: payloadString(selectedEvidence.payload, ['section'], ''),
+    canonicalHash: formulaAnalysisFromPayload(selectedEvidence.payload)?.canonicalHash,
+  } : undefined;
   const paperAuthors =
     persistedAuthors.length > 0
       ? persistedAuthors
-      : (imported?.paper.authors ?? ['Vaswani et al.']);
+      : (imported?.paper.authors ?? (hasPersistedGraph ? [] : ['Vaswani et al.']));
   const equationCount = hasPersistedGraph
     ? evidenceNodes.filter((node) => node.kind === 'Equation').length
     : (imported?.paper.equations.length ?? 7);
+
+  const selectedEquationUuid =
+    hasPersistedGraph && selectedEvidence?.kind === 'Equation'
+      ? selectedEvidence.uuid
+      : null;
+
+  useEffect(() => {
+    if (!selectedEquationUuid) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/contract-reviews/batch?equation_uuid=${encodeURIComponent(selectedEquationUuid)}`,
+          { signal: controller.signal },
+        );
+        if (!response.ok || controller.signal.aborted) return;
+        const data = (await response.json()) as {
+          items?: Array<{
+            symbol?: string;
+            latest_review?: {
+              decision?: string;
+              reviewed_contract?: {
+                category?: string;
+                shape?: Array<string | number> | null;
+              } | null;
+            } | null;
+          }>;
+        };
+        if (!Array.isArray(data.items) || controller.signal.aborted) return;
+        const accepted: Record<string, { category: string; shape: string }> = {};
+        for (const item of data.items) {
+          if (
+            item.symbol &&
+            item.latest_review?.decision === 'accepted' &&
+            item.latest_review.reviewed_contract
+          ) {
+            const rc = item.latest_review.reviewed_contract;
+            const category = rc.category || 'scalar';
+            accepted[item.symbol] = {
+              category,
+              shape:
+                Array.isArray(rc.shape) && rc.shape.length > 0
+                  ? `[${rc.shape.join(', ')}]`
+                  : category === 'scalar'
+                    ? 'scalar'
+                    : 'n/a',
+            };
+          }
+        }
+        setAcceptedContractsByEq((prev) => ({
+          ...prev,
+          [selectedEquationUuid]: accepted,
+        }));
+      } catch {
+        // Keep immutable extraction snapshot displayed if review lookup is unavailable.
+      }
+    })();
+    return () => controller.abort();
+  }, [selectedEquationUuid, contractSyncTick]);
 
   const loadPersistedGraph = useCallback(
     async (
@@ -1236,7 +1350,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
       targetPaper?: { id: string; version?: number },
     ): Promise<EvidenceGraphSnapshotResponse | undefined> => {
       await Promise.resolve();
+      graphLoadTarget.current = targetPaper;
       setIsGraphLoading(true);
+      setGraphFailure(null);
       setGraphNotice('Loading saved evidence…');
       try {
         const searchParams = new URLSearchParams();
@@ -1257,6 +1373,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             code?: string;
           };
         if (!response.ok) {
+          setGraphFailure(response.status === 401 ? 'Session expired' : response.status === 503 || response.status === 502 ? `Service unavailable (${response.status})` : 'Graph cannot be loaded');
           setGraphNotice(graphErrorMessage(result.code));
           return undefined;
         }
@@ -1266,6 +1383,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
           typeof result.truncated !== 'boolean' ||
           !('paper' in result)
         ) {
+          setGraphFailure('Invalid graph response');
           setGraphNotice('The graph service returned an invalid snapshot');
           return undefined;
         }
@@ -1290,6 +1408,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
         if (error instanceof DOMException && error.name === 'AbortError') {
           return undefined;
         }
+        setGraphFailure(typeof navigator !== 'undefined' && !navigator.onLine ? 'Offline' : error instanceof TypeError ? 'Connection unavailable' : 'Graph cannot be loaded');
         setGraphNotice('The saved graph is temporarily unavailable');
         return undefined;
       } finally {
@@ -1421,6 +1540,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
       }
       const completed = result as WorkspaceImportResponse;
       setImported(completed);
+      if (localTex) setIsImportExpanded(false);
       const refreshedGraph = await loadPersistedGraph(undefined, localTex ? {
         id: completed.paper.paper_id, version: completed.paper.version ?? undefined,
       } : undefined);
@@ -1656,12 +1776,12 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
               </span>
               <Badge
                 variant="outline"
-                className="text-[10px] py-0 h-4 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 shrink-0"
+                className="text-[10px] py-0 h-4 border-emerald-500/40 text-emerald-800 dark:text-emerald-400 bg-emerald-500/10 shrink-0"
               >
                 v{paperVersion} · {evidenceNodes.length} nodes
               </Badge>
               <span
-                className="import-compact-notice text-xs text-muted-foreground/80 truncate hidden xl:inline"
+                className="import-compact-notice text-xs text-muted-foreground truncate hidden xl:inline"
                 aria-live="polite"
                 title={importNotice}
               >
@@ -1690,7 +1810,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             </div>
             <form className="import-form" onSubmit={handleImport}>
               {localTex ? <div className="tex-import-fields">
-                <input type="file" accept=".tex,.txt" aria-label="Upload LaTeX source" onChange={async event => {
+                <input id="tex-source-file" name="tex_source_file" type="file" accept=".tex,.txt" aria-label="Upload LaTeX source" onChange={async event => {
                   const file = event.target.files?.[0];
                   if (!file) return;
                   if (file.size > 512 * 1024) { setNotice('LaTeX source exceeds 512 KiB.'); return; }
@@ -1699,9 +1819,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     setTexFilename(file.name);
                   } catch { setNotice('Could not read the selected file.'); }
                 }} />
-                <textarea aria-label="Paste LaTeX source" required value={texSource}
+                <textarea id="tex-source-content" name="tex_source" aria-label="Paste LaTeX source" required value={texSource}
                   onChange={event => { setTexSource(event.target.value); setTexFilename(''); }} />
-                <Input aria-label="Optional document title" placeholder="Document title (optional)"
+                <Input id="tex-source-title" name="tex_title" aria-label="Optional document title" placeholder="Document title (optional)"
                   maxLength={2000} value={texTitle} onChange={event => setTexTitle(event.target.value)} />
               </div> : <Input
                 id="arxiv-paper-url"
@@ -1771,7 +1891,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                 ? `v${paperVersion} · persisted`
                 : 'v7 · curated demo'}
             </Badge>
-            <h3>{paperTitle}</h3>
+            <p className="paper-card-title">{paperTitle}</p>
             <p>
               {hasPersistedGraph || imported
                 ? `${authorsLabel(paperAuthors)} · ${paperId.startsWith('tex_') ? 'local .tex · ' : 'arXiv:'}${paperId}`
@@ -1799,14 +1919,16 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             open={multiPaperCoverage.length > 0 || undefined}
           >
             <summary className="list-label">
-              Multi-paper lineage ({multiPaperCoverage.length} indexed)
+              {isQuickGraph
+                ? `Imported papers (${multiPaperCoverage.length})`
+                : `Multi-paper lineage (${multiPaperCoverage.length} indexed)`}
               <span className="source-disclosure-hint">Filter</span>
             </summary>
             <div className="source-section-body">
               <Input
                 id="source-lineage-filter"
                 name="lineage_filter"
-                aria-label="Filter multi-paper lineage"
+                aria-label={isQuickGraph ? 'Filter imported papers' : 'Filter multi-paper lineage'}
                 value={lineageFilter}
                 onChange={(event) => setLineageFilter(event.target.value)}
                 placeholder="Filter papers"
@@ -1836,14 +1958,14 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                       {p.hasHtml ? (
                         <Badge
                           variant="outline"
-                          className="text-[9px] py-0 h-4 border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 shrink-0 font-medium"
+                          className="text-[9px] py-0 h-4 border-emerald-500/40 text-emerald-800 dark:text-emerald-400 bg-emerald-500/10 shrink-0 font-medium"
                         >
                           {p.id.startsWith('tex_') ? 'local .tex' : 'HTML'} ({p.eqCount} eq)
                         </Badge>
                       ) : (
                         <Badge
                           variant="outline"
-                          className="text-[9px] py-0 h-4 border-amber-500/40 text-amber-600 dark:text-amber-400 bg-amber-500/10 shrink-0 font-medium"
+                          className="text-[9px] py-0 h-4 border-amber-500/40 text-amber-800 dark:text-amber-400 bg-amber-500/10 shrink-0 font-medium"
                         >
                           Metadata Only
                         </Badge>
@@ -1896,7 +2018,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     {/* Row 3: Action Toolbar (Select / Active, Rename, Hide) */}
                     <div className="flex items-center justify-between gap-1 pt-1 border-t border-border/40 text-[11px]">
                       {isCurrentActive ? (
-                        <span className="inline-flex items-center gap-1 font-semibold text-[10px] text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[10px] text-emerald-800 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
                           <Check size={11} /> Active
                         </span>
                       ) : (
@@ -2009,7 +2131,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     ? 'Step 02 of 05 · Research setup'
                     : activeViewTab === 'compat'
                       ? 'Step 03 of 05 · Symbol compatibility'
-                      : 'Step 01 of 05 · Temporal formula graph'}
+                      : isQuickGraph
+                        ? 'Paper formulas & derivation check'
+                        : 'Step 01 of 05 · Temporal formula graph'}
                 </p>
                 <h1>
                   {activeViewTab === 'spec'
@@ -2150,22 +2274,30 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             </button> : null}
           </nav> : null}
 
-          <div
-            hidden={activeViewTab !== 'spec'}
-            className="flex-1 overflow-y-auto"
-          >
-            <ProblemSpecPanel showEvolution={stage !== 'spec'} />
-          </div>
-          <div hidden={activeViewTab === 'spec'} className="shrink-0 mb-2">
-            <ResearchCreatePanel
-              key={activeViewTab === 'compat' ? 'compat' : 'lineage'}
-              id={activeViewTab === 'compat' ? 'compatibility-add-evidence' : 'graph-add-evidence'}
-              defaultMode={activeViewTab === 'compat' ? 'compatibility' : 'lineage'}
-              onCreated={() => setResearchRevision((value) => value + 1)}
-            />
-          </div>
+          {!isQuickGraph ? (
+            <>
+              <div
+                hidden={activeViewTab !== 'spec'}
+                className="flex-1 overflow-y-auto"
+              >
+                <ProblemSpecPanel showEvolution={stage !== 'spec'} />
+              </div>
+              <div hidden={activeViewTab === 'spec'} className="shrink-0 mb-2">
+                <ResearchCreatePanel
+                  key={activeViewTab === 'compat' ? 'compat' : 'lineage'}
+                  id={activeViewTab === 'compat' ? 'compatibility-add-evidence' : 'graph-add-evidence'}
+                  defaultMode={activeViewTab === 'compat' ? 'compatibility' : 'lineage'}
+                  onCreated={() => setResearchRevision((value) => value + 1)}
+                />
+              </div>
+            </>
+          ) : null}
           {activeViewTab === 'lineage' ? (
             <>
+              {graphFailure && <div className="graph-service-notice" role="alert">
+                <p>{graphFailure}: previously loaded evidence is retained. Missing data is not a successful check.</p>
+                <button type="button" className="wb-secondary-btn" disabled={isGraphLoading} onClick={() => { void loadPersistedGraph(undefined, graphLoadTarget.current); }}>Retry</button>
+              </div>}
               <div className="graph-stage">
                 <EvidenceGraphViewport
                   nodes={graphNodes}
@@ -2176,6 +2308,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                   hasSnapshot={hasPersistedGraph}
                   isZenMode={isZenMode}
                   onToggleZen={toggleZenMode}
+                  onOpenInspector={openInspector}
                 />
                 <output
                   className="graph-status"
@@ -2330,7 +2463,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                   >
                     {m.freshness === 'stale' ? (
                       <div
-                        className="p-2.5 rounded-lg bg-destructive/10 border border-destructive/30 text-destructive text-xs font-medium flex items-center gap-2"
+                        className="p-2.5 rounded-lg bg-destructive/10 border border-destructive/30 text-red-700 text-xs font-medium flex items-center gap-2"
                         role="alert"
                       >
                         <AlertTriangle size={15} />
@@ -2357,9 +2490,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                           className={`text-[10px] font-semibold uppercase ${
                             m.freshness === 'current' &&
                             m.status === 'compatible'
-                              ? 'bg-emerald-600 text-white'
+                              ? 'bg-emerald-700 text-white'
                               : m.status === 'unknown'
-                                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                                ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/40'
                                 : ''
                           }`}
                         >
@@ -2464,21 +2597,21 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                       )}
                       {m.unresolved.length > 0 ? (
                         <>
-                          <span className="text-[11px] text-amber-600 dark:text-amber-400 ml-2">
+                          <span className="text-[11px] text-amber-800 dark:text-amber-400 ml-2">
                             Unresolved:
                           </span>
                           {m.unresolved.slice(0, 3).map((u) => (
                             <Badge
                               key={u}
                               variant="outline"
-                              className="text-[10px] font-mono border-amber-500/40 text-amber-600 dark:text-amber-400"
+                              className="text-[10px] font-mono border-amber-500/40 text-amber-800 dark:text-amber-400"
                             >
                               {u}
                             </Badge>
                           ))}
                           {m.unresolved.length > 3 ? (
                             <details className="inline-flex flex-wrap items-center gap-1">
-                              <summary className="cursor-pointer list-none text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                              <summary className="cursor-pointer list-none text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300">
                                 +{m.unresolved.length - 3} more
                               </summary>
                               <span className="inline-flex flex-wrap gap-1 mt-1 w-full">
@@ -2486,7 +2619,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                                   <Badge
                                     key={u}
                                     variant="outline"
-                                    className="text-[10px] font-mono border-amber-500/40 text-amber-600 dark:text-amber-400"
+                                    className="text-[10px] font-mono border-amber-500/40 text-amber-800 dark:text-amber-400"
                                   >
                                     {u}
                                   </Badge>
@@ -2498,9 +2631,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                       ) : null}
                     </div>
 
-                    {m.status === 'compatible' ? (
+                    {m.status === 'compatible' && m.freshness === 'current' ? (
                       <div className="flex items-center justify-between pt-2 border-t border-border/40">
-                        <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1.5">
+                        <span className="text-xs text-emerald-800 dark:text-emerald-400 font-medium flex items-center gap-1.5">
                           <Check size={14} /> Approved for candidate compilation
                         </span>
                         <Link
@@ -2524,28 +2657,30 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
     <>
           {inspector ? (
             <>
-              <div className="panel-heading inspector-heading">
-                <div>
-                  <p className="eyebrow">Inspector</p>
-                  <h2>{inspector.label}</h2>
+              {!stage ? (
+                <div className="panel-heading inspector-heading">
+                  <div>
+                    <p className="eyebrow">Inspector</p>
+                    <h2>{inspector.label}</h2>
+                  </div>
+                  <div className="panel-heading-actions">
+                    <span className={`type-token type-${inspector.tone}`}>
+                      {inspector.kind}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="panel-collapse-btn"
+                      onClick={() => setIsRightCollapsed(true)}
+                      title="Collapse inspector"
+                      aria-label="Collapse inspector"
+                    >
+                      <PanelRightClose size={15} />
+                    </Button>
+                  </div>
                 </div>
-                <div className="panel-heading-actions">
-                  <span className={`type-token type-${inspector.tone}`}>
-                    {inspector.kind}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="panel-collapse-btn"
-                    onClick={() => setIsRightCollapsed(true)}
-                    title="Collapse inspector"
-                    aria-label="Collapse inspector"
-                  >
-                    <PanelRightClose size={15} />
-                  </Button>
-                </div>
-              </div>
+              ) : null}
 
               <div className="formula-display">
                 <div className="flex items-center justify-between pb-1">
@@ -2572,8 +2707,8 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     >
                       {copiedLatex ? (
                         <>
-                          <Check size={12} className="text-emerald-500" />
-                          <span className="text-emerald-500 font-medium">Copied</span>
+                          <Check size={12} className="text-emerald-800" />
+                          <span className="text-emerald-800 font-medium">Copied</span>
                         </>
                       ) : (
                         <>
@@ -2599,105 +2734,215 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                     <code>{inspector.expression}</code>
                   );
                 })()}
-                <div className="flex items-center gap-1.5 pt-2 border-t border-border/40 mt-2.5">
-                  {stage ? (
-                    <>
-                      <Link
-                        href={withContext('/compatibility', workspaceParams)}
-                        className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-border/60 bg-background hover:bg-muted text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
-                        title="Open compatibility; select and review a mapping there"
-                      >
-                        <ShieldCheck size={13} className="text-primary shrink-0" />
-                        <span className="truncate">Port Check</span>
-                      </Link>
-                      <Link
-                        href={withContext('/spec', workspaceParams)}
-                        className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-border/60 bg-background hover:bg-muted text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
-                        title="Open the research question and experiment manifest"
-                      >
-                        <FileCode2 size={13} className="text-primary shrink-0" />
-                        <span className="truncate">Spec</span>
-                      </Link>
-                    </>
-                  ) : (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-7 px-2 text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
-                        onClick={() => {
-                          selectCompatibilityView();
-                        }}
-                        title="Open compatibility; select and review a mapping there"
-                      >
-                        <ShieldCheck size={13} className="text-primary shrink-0" />
-                        <span className="truncate">Port Check</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-7 px-2 text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
-                        onClick={() => {
-                          selectPrimaryView('research');
-                        }}
-                        title="Open the research question and experiment manifest"
-                      >
-                        <FileCode2 size={13} className="text-primary shrink-0" />
-                        <span className="truncate">Spec</span>
-                      </Button>
-                    </>
-                  )}
-                </div>
+                {!isQuickGraph ? (
+                  <div className="flex items-center gap-1.5 pt-2 border-t border-border/40 mt-2.5">
+                    {stage ? (
+                      <>
+                        {stage !== 'compatibility' && <Link
+                          href={withContext('/compatibility', workspaceParams)}
+                          className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-border/60 bg-background hover:bg-muted text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
+                          title="Open compatibility; select and review a mapping there"
+                        >
+                          <ShieldCheck size={13} className="text-primary shrink-0" />
+                          <span className="truncate">Port Check</span>
+                        </Link>}
+                        <Link
+                          href={withContext('/spec', workspaceParams)}
+                          className="inline-flex items-center justify-center h-7 px-2 rounded-md border border-border/60 bg-background hover:bg-muted text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
+                          title="Open the research question and experiment manifest"
+                        >
+                          <FileCode2 size={13} className="text-primary shrink-0" />
+                          <span className="truncate">Spec</span>
+                        </Link>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
+                          onClick={() => {
+                            selectCompatibilityView();
+                          }}
+                          title="Open compatibility; select and review a mapping there"
+                        >
+                          <ShieldCheck size={13} className="text-primary shrink-0" />
+                          <span className="truncate">Port Check</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs gap-1.5 flex-1 font-medium hover:border-primary/50 transition-colors whitespace-nowrap min-w-0"
+                          onClick={() => {
+                            selectPrimaryView('research');
+                          }}
+                          title="Open the research question and experiment manifest"
+                        >
+                          <FileCode2 size={13} className="text-primary shrink-0" />
+                          <span className="truncate">Spec</span>
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ) : null}
               </div>
 
-              {inspector.formulaAnalysis ? (
+              {inspector.formulaAnalysis ? (() => {
+                const formulaAnalysis = inspector.formulaAnalysis;
+                const acceptedMap = selectedEquationUuid
+                  ? (acceptedContractsByEq[selectedEquationUuid] ?? {})
+                  : {};
+                const displayedContracts = formulaAnalysis.contracts.map((contract) => {
+                  const reviewed = acceptedMap[contract.name];
+                  return reviewed
+                    ? {
+                        ...contract,
+                        category: reviewed.category,
+                        shape: reviewed.shape,
+                        reviewRequired: false,
+                        reviewed: true,
+                      }
+                    : { ...contract, reviewed: false };
+                });
+                const allReviewed =
+                  displayedContracts.length > 0 && displayedContracts.every((c) => c.reviewed);
+                const anyReviewed = displayedContracts.some((c) => c.reviewed);
+                const anyPendingReview = displayedContracts.some((c) => c.reviewRequired);
+                const headerStatus = allReviewed
+                  ? 'reviewed'
+                  : anyPendingReview
+                    ? formulaAnalysis.status
+                    : anyReviewed
+                      ? 'partially reviewed'
+                      : formulaAnalysis.status;
+                return (
                 <section className="inspector-section formula-identity">
                   <div className="section-title">
-                    <h3>Formula identity</h3>
-                    <span>{inspector.formulaAnalysis.status}</span>
+                    <h2>Formula identity</h2>
+                    <span>{headerStatus}</span>
                   </div>
                   <code
                     className="canonical-hash"
                     title="Stable canonical SHA-256"
                   >
-                    {inspector.formulaAnalysis.canonicalHash}
+                    {formulaAnalysis.canonicalHash}
                   </code>
                   <div
                     className="contract-grid"
                     aria-label="Inferred symbol contracts"
                   >
-                    {inspector.formulaAnalysis.contracts.map((contract) => (
+                    {displayedContracts.map((contract) => (
                       <div key={contract.name}>
                         <code>{contract.name}</code>
                         <span>{contract.category}</span>
                         <b>{contract.shape}</b>
                         <i
-                          title={`${Math.round(contract.inferenceConfidence * 100)}% inference confidence`}
+                          title={
+                            contract.reviewed
+                              ? 'Human-reviewed symbol contract accepted'
+                              : `${Math.round(contract.inferenceConfidence * 100)}% inference confidence`
+                          }
                         >
-                          {contract.reviewRequired
-                            ? 'review required'
-                            : 'inferred'}
+                          {contract.reviewed
+                            ? 'reviewed'
+                            : contract.reviewRequired
+                              ? 'review required'
+                              : 'inferred'}
                         </i>
                       </div>
                     ))}
                   </div>
                   <p className="formula-readiness">
-                    {inspector.formulaAnalysis.requiresReview
-                      ? 'The inferred contract needs human review; confidence never counts as confirmation.'
-                      : inspector.formulaAnalysis.issueCount > 0
-                        ? `${inspector.formulaAnalysis.issueCount} unresolved type or domain obligation(s).`
-                        : `Domain ${inspector.formulaAnalysis.domainStatus}; no human confirmation is implied.`}
+                    {allReviewed
+                      ? 'Human-reviewed symbol contracts recorded; immutable extraction snapshot preserved.'
+                      : anyPendingReview || (formulaAnalysis.requiresReview && !anyReviewed)
+                        ? 'The inferred contract needs human review; confidence never counts as confirmation.'
+                        : formulaAnalysis.issueCount > 0
+                          ? `${formulaAnalysis.issueCount} unresolved type or domain ${isQuickGraph ? 'condition(s)' : 'obligation(s)'}.`
+                          : `Domain ${formulaAnalysis.domainStatus}; no human confirmation is implied.`}
                   </p>
                 </section>
-              ) : null}
+                );
+              })() : null}
 
-              {selectedEvidence?.kind === 'Equation' && <BatchContractReviewPanel
-                key={selectedEvidence.uuid} equation={selectedEvidence.uuid} />}
+              {isQuickGraph ? (
+                selectedEvidence?.kind === 'Equation' ? (
+                  <section className="inspector-section space-y-2" aria-label="Quick workbench steps">
+                    <div className="section-title">
+                      <h2>Step 2 &amp; Step 3 · Variables &amp; Derivation</h2>
+                      <span className="wb-inline-note">Step 4 · Export Report below</span>
+                    </div>
+                    <BatchContractReviewPanel
+                      key={selectedEvidence.uuid}
+                      equation={selectedEvidence.uuid}
+                      paperProvenance={paperProvenance}
+                      onContractsApproved={() => {
+                        setContractSyncTick((n) => n + 1);
+                        void loadPersistedGraph(undefined, graphLoadTarget.current);
+                      }}
+                      onContractsLoaded={(summaries) => {
+                        const accepted: Record<string, { category: string; shape: string }> = {};
+                        for (const row of summaries) {
+                          if (row.approved) {
+                            accepted[row.symbol] = {
+                              category: row.category,
+                              shape: row.shape ? `[${row.shape}]` : row.category === 'scalar' ? 'scalar' : 'n/a',
+                            };
+                          }
+                        }
+                        setAcceptedContractsByEq((prev) => ({
+                          ...prev,
+                          [selectedEvidence.uuid]: accepted,
+                        }));
+                      }}
+                    />
+                  </section>
+                ) : (
+                  <section className="inspector-section" aria-label="Quick workbench guide">
+                    <div className="section-title">
+                      <h2>Quick Workbench Guide</h2>
+                      <span>4 steps</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground leading-relaxed m-0">
+                      {hasPersistedGraph
+                        ? 'Click an Equation node in the graph to review its variables (Step 2), verify a rewrite or derivation chain (Step 3), and export a Markdown or LaTeX report (Step 4).'
+                        : 'Import an arXiv HTML paper or local .tex file above (Step 1), then click an Equation node to review variables (Step 2), verify derivations (Step 3), and export a Markdown or LaTeX report (Step 4).'}
+                    </p>
+                  </section>
+                )
+              ) : (
+                selectedEvidence?.kind === 'Equation' && (
+                  <BatchContractReviewPanel
+                    key={selectedEvidence.uuid}
+                    equation={selectedEvidence.uuid}
+                    paperProvenance={paperProvenance}
+                    onContractsApproved={() => {
+                      setContractSyncTick((n) => n + 1);
+                      void loadPersistedGraph(undefined, graphLoadTarget.current);
+                    }}
+                    onContractsLoaded={(summaries) => {
+                      const accepted: Record<string, { category: string; shape: string }> = {};
+                      for (const row of summaries) {
+                        if (row.approved) {
+                          accepted[row.symbol] = {
+                            category: row.category,
+                            shape: row.shape ? `[${row.shape}]` : row.category === 'scalar' ? 'scalar' : 'n/a',
+                          };
+                        }
+                      }
+                      setAcceptedContractsByEq((prev) => ({
+                        ...prev,
+                        [selectedEvidence.uuid]: accepted,
+                      }));
+                    }}
+                  />
+                )
+              )}
               <section className="inspector-section">
                 <div className="section-title">
-                  <h3>Relation</h3>
+                  <h2>Relation</h2>
                   <span title="Extraction confidence is not type confidence, human review, or verification.">
                     {inspector.confidence === null
                       ? 'Extraction confidence not reported'
@@ -2715,9 +2960,9 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
 
               <section className="inspector-section">
                 <div className="section-title">
-                  <h3>
+                  <h2>
                     {hasPersistedGraph ? 'Source context' : 'Symbol contract'}
-                  </h3>
+                  </h2>
                   <span>
                     {hasPersistedGraph ? 'immutable snapshot' : '4 symbols'}
                   </span>
@@ -2868,25 +3113,27 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             </>
           ) : (
             <>
-              <div className="panel-heading inspector-heading">
-                <div>
-                  <p className="eyebrow">Inspector</p>
-                  <h2>Abstract</h2>
+              {!stage ? (
+                <div className="panel-heading inspector-heading">
+                  <div>
+                    <p className="eyebrow">Inspector</p>
+                    <h2>Abstract</h2>
+                  </div>
+                  <div className="panel-heading-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="panel-collapse-btn"
+                      onClick={() => setIsRightCollapsed(true)}
+                      title="Collapse inspector"
+                      aria-label="Collapse inspector"
+                    >
+                      <PanelRightClose size={15} />
+                    </Button>
+                  </div>
                 </div>
-                <div className="panel-heading-actions">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="panel-collapse-btn"
-                    onClick={() => setIsRightCollapsed(true)}
-                    title="Collapse inspector"
-                    aria-label="Collapse inspector"
-                  >
-                    <PanelRightClose size={15} />
-                  </Button>
-                </div>
-              </div>
+              ) : null}
               <div className="inspector-empty">
                 <Braces size={22} />
                 <strong>No formula selected</strong>
@@ -2894,12 +3141,25 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                   Import a paper containing display equations to inspect one.
                 </span>
               </div>
+              {isQuickGraph ? (
+                <section className="inspector-section" aria-label="Quick workbench guide">
+                  <div className="section-title">
+                    <h2>Quick Workbench Guide</h2>
+                    <span>4 steps</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground leading-relaxed m-0">
+                    {hasPersistedGraph
+                      ? 'Click an Equation node in the graph to review its variables (Step 2), verify a rewrite or derivation chain (Step 3), and export a Markdown or LaTeX report (Step 4).'
+                      : 'Import an arXiv HTML paper or local .tex file above (Step 1), then click an Equation node to review variables (Step 2), verify derivations (Step 3), and export a Markdown or LaTeX report (Step 4).'}
+                  </p>
+                </section>
+              ) : null}
             </>
           )}
-          {activeViewTab === 'lineage' && lineageRelations.length > 0 ? (
+          {!isQuickGraph && activeViewTab === 'lineage' && lineageRelations.length > 0 ? (
             <section className="inspector-section lineage-evidence-drawer">
               <div className="section-title">
-                <h3>Lineage & Derivations</h3>
+                <h2>Lineage & Derivations</h2>
                 <Badge variant="outline" className="text-[10px]">
                   Multi-paper Evidence
                 </Badge>
@@ -2916,7 +3176,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                   >
                     <button
                       type="button"
-                      className="w-full text-left focus:outline-hidden"
+                      className="w-full text-left rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]"
                       onClick={() => setSelectedLineageId(edge.id)}
                     >
                       <div className="flex items-center justify-between font-medium">
@@ -2933,7 +3193,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
                           }
                           className={`text-[9px] py-0 h-4 ${
                             edge.status === 'reviewed'
-                              ? 'bg-emerald-600 text-white'
+                              ? 'bg-emerald-700 text-white'
                               : ''
                           }`}
                         >
@@ -3018,15 +3278,59 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
   );
 
   if (stage) {
-    const stageBreadcrumb =
-      stage === 'spec'
+    const resolvedMode = stage === 'graph' ? workbenchMode : 'campaign';
+    const quickFlowSteps: QuickFlowStep[] = [
+      {
+        step: '01',
+        label: '1. Import Paper',
+        hint: 'Import an arXiv HTML paper or local .tex source',
+        done: hasPersistedGraph,
+        active: !hasPersistedGraph,
+        onSelect: () => {
+          setIsImportExpanded(true);
+          document.getElementById('paper-import')?.scrollIntoView?.({ block: 'nearest' });
+        },
+      },
+      {
+        step: '02',
+        label: '2. Review Variables',
+        hint: 'Click an Equation node and review symbol contracts',
+        done: hasPersistedGraph && selectedEvidence?.kind === 'Equation',
+        active: hasPersistedGraph && selectedEvidence?.kind === 'Equation',
+        onSelect: () => {
+          setIsRightCollapsed(false);
+          document.getElementById('batch-contract-review')?.scrollIntoView?.({ block: 'nearest' });
+        },
+      },
+      {
+        step: '03',
+        label: '3. Verify Derivation',
+        hint: 'Check a rewrite or derivation chain in the sandbox',
+        onSelect: () => {
+          setIsRightCollapsed(false);
+          document.getElementById('formula-inspector')?.scrollIntoView?.({ block: 'nearest' });
+        },
+      },
+      {
+        step: '04',
+        label: '4. Export Report',
+        hint: 'Download a Markdown (.md) or LaTeX (.tex) report',
+        onSelect: () => {
+          setIsRightCollapsed(false);
+          document.getElementById('formula-inspector')?.scrollIntoView?.({ block: 'nearest' });
+        },
+      },
+    ];
+
+    const stageBreadcrumb = isQuickGraph
+      ? 'Quick Workbench'
+      : stage === 'spec'
         ? '02 Spec · Freeze rules'
         : stage === 'compatibility'
           ? '03 Compatibility · Match symbols'
           : '01 Graph · Extract formulas';
 
-    const nextStageLink =
-      stage === 'graph' ? (
+    const nextStageLink = isQuickGraph ? null : stage === 'graph' ? (
         <Link
           href={withContext('/spec', workspaceParams)}
           className="wb-primary-cta"
@@ -3053,7 +3357,15 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
       );
 
     return (
-      <main
+      <div
+        data-workbench-mode={resolvedMode}
+        data-inspector-override={
+          rightCollapsedOverride === null
+            ? 'auto'
+            : rightCollapsedOverride
+              ? 'closed'
+              : 'open'
+        }
         className={`app-shell app-shell-${stage} wb-shell${
           isLeftCollapsed ? ' is-left-collapsed' : ''
         }${isRightCollapsed ? ' is-right-collapsed' : ''}${
@@ -3085,6 +3397,8 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
           onOpenSearch={() => setIsSearchOpen((open) => !open)}
           isSearchOpen={isSearchOpen}
           showWalkthroughToggle={stage === 'spec' || stage === 'compatibility'}
+          mode={resolvedMode}
+          quickFlowSteps={isQuickGraph ? quickFlowSteps : undefined}
         >
           {stage !== 'spec' ? (
             <section aria-label="Paper sources" className="wb-sources-drawer">
@@ -3112,6 +3426,11 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
               <span className="wb-breadcrumb-current">{stageBreadcrumb}</span>
             </div>
             <div className="wb-subbar-right">
+              <WorkbenchModeSwitcher
+                mode={resolvedMode}
+                onSelectMode={stage === 'graph' ? setWorkbenchMode : undefined}
+                quickHref={stage === 'graph' ? undefined : withContext('/graph?mode=quick', workspaceParams)}
+              />
               {nextStageLink}
               <button
                 type="button"
@@ -3131,7 +3450,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             </div>
           </header>
 
-          <div className={`wb-main-scroll${stage === 'graph' ? ' is-graph-canvas' : ''}`}>
+          <main className={`wb-main-scroll${stage === 'graph' ? ' is-graph-canvas' : ''}`}>
             {importStripNode}
             {researchNotice ? (
               <output
@@ -3236,11 +3555,12 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             ) : null}
 
             {graphPanelNode}
-          </div>
+          </main>
         </div>
 
         <aside
           id="formula-inspector"
+          tabIndex={-1}
           className={`wb-inspector inspector-panel${isRightCollapsed ? ' is-collapsed' : ''}`}
           aria-label="Formula inspector"
         >
@@ -3313,30 +3633,53 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
             </>
           ) : (
             <>
-              {stage === 'compatibility' ? (
-                <section className="wb-inspector-section px-4 pt-3 pb-3 border-b border-border/60">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="wb-inspector-heading m-0">6-gate compatibility policy</p>
-                    <button
-                      type="button"
-                      aria-pressed={walkthroughEnabled}
-                      onClick={() => setWalkthrough(!walkthroughEnabled)}
-                      className="wb-text-link"
-                    >
-                      {walkthroughEnabled ? 'Hide sample' : 'Sample preview'}
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed mt-1 mb-0">
-                    Mappings require symbol, shape, unit, domain, role, and regime alignment plus a
-                    written human review rationale before Step 04 compilation.
-                  </p>
-                </section>
-              ) : null}
-              <div className="wb-inspector-body">{formulaInspectorInner}</div>
+              <div className="wb-inspector-header">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="wb-inspector-title">
+                    {inspector ? inspector.label : 'Formula inspector'}
+                  </span>
+                  {inspector ? (
+                    <span className={`type-token type-${inspector.tone} shrink-0`}>
+                      {inspector.kind}
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  className="wb-icon-btn"
+                  onClick={() => setIsRightCollapsed(true)}
+                  title="Collapse inspector (])"
+                  aria-label="Collapse inspector"
+                >
+                  <PanelRightClose size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="wb-inspector-body">
+                {stage === 'compatibility' ? (
+                  <section className="wb-inspector-section mb-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="wb-inspector-heading m-0">6-gate compatibility policy</p>
+                      <button
+                        type="button"
+                        aria-pressed={walkthroughEnabled}
+                        onClick={() => setWalkthrough(!walkthroughEnabled)}
+                        className="wb-text-link"
+                      >
+                        {walkthroughEnabled ? 'Hide sample' : 'Sample preview'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-relaxed mt-1 mb-0">
+                      Mappings require symbol, shape, unit, domain, role, and regime alignment plus a
+                      written human review rationale before Step 04 compilation.
+                    </p>
+                  </section>
+                ) : null}
+                {formulaInspectorInner}
+              </div>
             </>
           )}
         </aside>
-      </main>
+      </div>
     );
   }
 
@@ -3459,6 +3802,7 @@ export default function ResearchWorkspace({ user, stage }: ResearchWorkspaceProp
 
         <aside
           id="formula-inspector"
+          tabIndex={-1}
           className={`inspector-panel ${isRightCollapsed ? 'is-collapsed' : ''}`}
           aria-label="Formula inspector"
         >

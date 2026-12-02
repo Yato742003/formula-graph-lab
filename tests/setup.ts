@@ -1,5 +1,22 @@
 import { vi } from 'vitest';
 
+vi.mock('next/navigation', () => {
+  const router = {
+    push: vi.fn(),
+    replace: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    refresh: vi.fn(),
+    prefetch: vi.fn(),
+  };
+  return {
+    useRouter: () => router,
+    usePathname: () => '/',
+    useSearchParams: () => new URLSearchParams(),
+    redirect: vi.fn(),
+  };
+});
+
 class TestResizeObserver implements ResizeObserver {
   observe = vi.fn();
   unobserve = vi.fn();

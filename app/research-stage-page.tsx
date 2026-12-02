@@ -17,6 +17,134 @@ import { parseCompatibilityView, type CompatibilityView } from '@/lib/research-v
 
 type Surface = 'proposals' | 'reports';
 type FrozenSpecOption = { specId: string; version: number; task: string };
+type StageApiFailureKind = 'offline' | 'auth' | 'service_unavailable' | 'degraded';
+
+interface StageApiIssue {
+  kind: StageApiFailureKind;
+  status?: number;
+  code?: string;
+  source: 'compatibility' | 'problems';
+  message: string;
+}
+
+const SERVICE_UNAVAILABLE_CODES = new Set([
+  'DATABASE_UNAVAILABLE',
+  'GRAPH_API_NOT_CONFIGURED',
+  'UPSTREAM_UNAVAILABLE',
+  'UPSTREAM_INVALID_RESPONSE',
+  'GRAPH_API_UNAVAILABLE',
+]);
+
+const ISSUE_PRIORITY: Record<StageApiFailureKind, number> = {
+  offline: 4,
+  auth: 3,
+  service_unavailable: 2,
+  degraded: 1,
+};
+
+function extractErrorCode(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object' || !('code' in payload)) return undefined;
+  const rawCode = (payload as { code?: unknown }).code;
+  return typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : undefined;
+}
+
+function classifyHttpFailure(
+  source: 'compatibility' | 'problems',
+  status: number,
+  code?: string,
+): StageApiIssue {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      kind: 'offline',
+      status,
+      code,
+      source,
+      message: 'Browser is offline or the server is unreachable.',
+    };
+  }
+  if (status === 401 || code === 'AUTH_REQUIRED') {
+    return {
+      kind: 'auth',
+      status,
+      code,
+      source,
+      message: 'Your session expired or sign-in is required.',
+    };
+  }
+  if (
+    status === 503 ||
+    status === 502 ||
+    (code !== undefined && SERVICE_UNAVAILABLE_CODES.has(code))
+  ) {
+    return {
+      kind: 'service_unavailable',
+      status,
+      code,
+      source,
+      message: 'Research storage or graph service is temporarily unavailable.',
+    };
+  }
+  return {
+    kind: 'degraded',
+    status,
+    code,
+    source,
+    message:
+      source === 'compatibility'
+        ? 'Compatibility records could not be loaded cleanly.'
+        : 'Saved ProblemSpec options could not be loaded cleanly.',
+  };
+}
+
+function classifyThrownFailure(
+  source: 'compatibility' | 'problems',
+  error: unknown,
+): StageApiIssue {
+  if (
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    error instanceof TypeError
+  ) {
+    return {
+      kind: 'offline',
+      source,
+      message: 'Browser is offline or the server is unreachable.',
+    };
+  }
+  return {
+    kind: 'degraded',
+    source,
+    message:
+      source === 'compatibility'
+        ? 'Compatibility response was malformed or incomplete.'
+        : 'ProblemSpec response was malformed or incomplete.',
+  };
+}
+
+function issueHeadline(issue: StageApiIssue): string {
+  switch (issue.kind) {
+    case 'offline':
+      return 'Offline';
+    case 'auth':
+      return `Authentication required (${issue.status ?? 401})`;
+    case 'service_unavailable':
+      return `Service unavailable (${issue.status ?? 503})`;
+    case 'degraded':
+      return issue.status ? `Degraded workspace state (${issue.status})` : 'Degraded workspace state';
+  }
+}
+
+function issueGuidance(issue: StageApiIssue): string {
+  switch (issue.kind) {
+    case 'offline':
+      return 'Check your network connection, then retry.';
+    case 'auth':
+      return 'Reload the page to sign in again, or retry once your session is restored.';
+    case 'service_unavailable':
+      return `The ${issue.source} endpoint is temporarily unreachable. Retry shortly.`;
+    case 'degraded':
+      return `Some ${issue.source} data could not be parsed; other loaded records remain usable.`;
+  }
+}
 
 function parseSpecOptions(raw: unknown): FrozenSpecOption[] {
   if (!raw || typeof raw !== 'object' || !('items' in raw) || !Array.isArray(raw.items)) {
@@ -176,49 +304,91 @@ export default function ResearchStagePage({
   const [mappings, setMappings] = useState<CompatibilityView[]>([]);
   const [state, setState] = useState<'loading' | 'loaded' | 'unavailable'>('loading');
   const [savedSpecs, setSavedSpecs] = useState<FrozenSpecOption[]>([]);
+  const [compatibilityIssue, setCompatibilityIssue] = useState<StageApiIssue | null>(null);
+  const [problemsIssue, setProblemsIssue] = useState<StageApiIssue | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const { params } = useWorkspaceLocation();
   const { walkthroughEnabled, setWalkthrough } = useSampleWalkthrough();
   const specId = params.get('spec_id') ?? '';
   const paperId = params.get('paper_id') ?? '';
   const candidateId = params.get('candidate_id') ?? '';
   const isProposals = surface === 'proposals';
+  const activeProblemsIssue = isProposals ? null : problemsIssue;
+  const stageIssue =
+    compatibilityIssue && activeProblemsIssue
+      ? ISSUE_PRIORITY[activeProblemsIssue.kind] > ISSUE_PRIORITY[compatibilityIssue.kind]
+        ? activeProblemsIssue
+        : compatibilityIssue
+      : compatibilityIssue ?? activeProblemsIssue;
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch('/api/research/compatibility?limit=100', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Compatibility unavailable');
-        return parseCompatibilityView(await response.json());
-      })
-      .then((items) => {
+    void (async () => {
+      try {
+        const response = await fetch('/api/research/compatibility?limit=100', {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const payload: unknown = await response.json().catch(() => null);
+          if (controller.signal.aborted) return;
+          setState('unavailable');
+          setCompatibilityIssue(
+            classifyHttpFailure('compatibility', response.status, extractErrorCode(payload)),
+          );
+          return;
+        }
+        const items = parseCompatibilityView(await response.json());
         if (controller.signal.aborted) return;
         setMappings(items);
         setState('loaded');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setState('unavailable');
-      });
+        setCompatibilityIssue(null);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setState('unavailable');
+        setCompatibilityIssue(classifyThrownFailure('compatibility', error));
+      }
+    })();
     return () => controller.abort();
-  }, []);
+  }, [reloadTick]);
 
   useEffect(() => {
     if (isProposals) return;
     const controller = new AbortController();
-    void fetch('/api/research/problems?limit=50&offset=0', { signal: controller.signal })
-      .then(async (response) => (response.ok ? parseSpecOptions(await response.json()) : []))
-      .then((items) => {
-        if (!controller.signal.aborted) setSavedSpecs(items);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setSavedSpecs([]);
-      });
+    void (async () => {
+      try {
+        const response = await fetch('/api/research/problems?limit=50&offset=0', {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const payload: unknown = await response.json().catch(() => null);
+          if (controller.signal.aborted) return;
+          setSavedSpecs([]);
+          setProblemsIssue(
+            classifyHttpFailure('problems', response.status, extractErrorCode(payload)),
+          );
+          return;
+        }
+        const raw: unknown = await response.json();
+        if (!raw || typeof raw !== 'object' || !('items' in raw) || !Array.isArray(raw.items)) {
+          throw new Error('Malformed ProblemSpec response');
+        }
+        const items = parseSpecOptions(raw);
+        if (controller.signal.aborted) return;
+        setSavedSpecs(items);
+        setProblemsIssue(null);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setSavedSpecs([]);
+        setProblemsIssue(classifyThrownFailure('problems', error));
+      }
+    })();
     return () => controller.abort();
-  }, [isProposals]);
+  }, [isProposals, reloadTick]);
 
   const stageInspector = (
     <div className="space-y-4 text-xs">
       <section className="wb-inspector-card">
-        <h3 className="wb-card-title">Stage summary</h3>
+        <h2 className="wb-card-title">Stage summary</h2>
         <p className="text-muted-foreground leading-relaxed m-0">
           {isProposals
             ? 'Combines reviewed compatible ports under an allowlisted DSL operator without overwriting extracted paper equations.'
@@ -231,13 +401,13 @@ export default function ResearchStagePage({
             className="wb-secondary-btn mt-2.5 w-full justify-center"
           >
             <WandSparkles size={13} aria-hidden="true" />
-            <span>Preview sample output</span>
+            <span>Sample walkthrough</span>
           </button>
         ) : null}
       </section>
 
       <section className="wb-inspector-card">
-        <h3 className="wb-card-title">Scoped context</h3>
+        <h2 className="wb-card-title">Scoped context</h2>
         <dl className="wb-kv-list">
           <div>
             <dt>Paper</dt>
@@ -263,7 +433,7 @@ export default function ResearchStagePage({
       </section>
 
       <section className="wb-inspector-card">
-        <h3 className="wb-card-title">Verification &amp; isolation</h3>
+        <h2 className="wb-card-title">Verification &amp; isolation</h2>
         <ul className="wb-guarantee-list">
           <li>
             <span className="wb-status-dot is-ready" aria-hidden="true" />
@@ -285,7 +455,7 @@ export default function ResearchStagePage({
       </section>
 
       <section className="wb-inspector-card">
-        <h3 className="wb-card-title">Shortcuts</h3>
+        <h2 className="wb-card-title">Shortcuts</h2>
         <div className="wb-shortcut-list">
           <span>Jump stages <kbd>Alt 1–5</kbd></span>
           <span>Toggle sidebar <kbd>[</kbd></span>
@@ -329,6 +499,62 @@ export default function ResearchStagePage({
           <TrustBadge>{isProposals ? 'AI proposal is optional' : 'Evidence is scoped'}</TrustBadge>
         </header>
 
+        {stageIssue ? (
+          <section
+            role={
+              stageIssue.kind === 'offline' || stageIssue.kind === 'service_unavailable'
+                ? 'alert'
+                : 'status'
+            }
+            aria-labelledby="stage-api-issue-title"
+            aria-live="polite"
+            className={`mb-4 rounded-lg border px-4 py-3 text-xs text-foreground ${
+              stageIssue.kind === 'offline' || stageIssue.kind === 'service_unavailable'
+                ? 'border-destructive/40 bg-destructive/5'
+                : 'border-border bg-card'
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <strong id="stage-api-issue-title" className="font-semibold text-foreground">
+                    {issueHeadline(stageIssue)}
+                  </strong>
+                  {stageIssue.code ? (
+                    <code className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      {stageIssue.code}
+                    </code>
+                  ) : null}
+                </div>
+                <p className="m-0 text-foreground">
+                  {stageIssue.message} {issueGuidance(stageIssue)}
+                </p>
+                <p className="m-0 text-muted-foreground">
+                  Existing evidence hashes and verification receipts are unchanged; unavailable records are not treated as empty or verified.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((n) => n + 1)}
+                  className="wb-secondary-btn"
+                >
+                  Retry
+                </button>
+                {stageIssue.kind === 'auth' ? (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="wb-secondary-btn"
+                  >
+                    Reload page
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {walkthroughEnabled ? (
           <SampleWalkthroughBanner surface={surface} onClose={() => setWalkthrough(false)} />
         ) : null}
@@ -339,6 +565,7 @@ export default function ResearchStagePage({
             mappingsState={state}
             mappingsPartial={false}
             surface={surface}
+            reloadSignal={reloadTick}
           />
         </div>
         {!isProposals ? (
@@ -368,7 +595,7 @@ export default function ResearchStagePage({
                     </select>
                   </div>
                 ) : null}
-                <EvolutionPanel specId={specId} />
+                <EvolutionPanel key={reloadTick} specId={specId} />
               </div>
             ) : (
               <div className="reports-evolution-empty">
@@ -399,7 +626,7 @@ export default function ResearchStagePage({
                     </label>
                   ) : null}
                 </div>
-                <Link href="/spec">Open Spec</Link>
+                <Link href={withContext('/spec', params)}>Open Spec</Link>
               </div>
             )}
           </div>

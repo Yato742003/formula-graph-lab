@@ -55,6 +55,20 @@ export async function requireChatGPTUser(
   redirect(chatGPTSignInPath(returnTo));
 }
 
+export function buildReturnPathWithSearch(
+  pathname: string,
+  searchParams?: Record<string, string | string[] | undefined>,
+): string {
+  const safePath = safeRelativeReturnPath(pathname);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams ?? {})) {
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+      query.append(key, item);
+    }
+  }
+  return safeRelativeReturnPath(`${safePath}${query.size ? `?${query}` : ''}`);
+}
+
 export function chatGPTSignInPath(returnTo: string): string {
   const safeReturnTo = safeRelativeReturnPath(returnTo);
   return `${SIGN_IN_PATH}?return_to=${encodeURIComponent(safeReturnTo)}`;

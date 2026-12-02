@@ -48,11 +48,12 @@ describe('ProblemSpec persistence workflow', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [], total: 0 })));
     render(<ProblemSpecPanel />);
     expect(screen.queryByText(/verified benchmark templates/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use 3DGS question' })).toBeNull();
     expect(screen.getByText('Draft example')).toBeTruthy();
     expect(screen.getByText('Draft · Transformer')).toBeTruthy();
     expect(screen.getByText('Draft · Theory')).toBeTruthy();
     expect(screen.getByText('13/13 JSON readable')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Use 3DGS question' }));
+    fireEvent.click(screen.getByRole('button', { name: /3DGS Compression/ }));
     expect(screen.getByText(/Draft 3DGS scaffold loaded/i)).toBeTruthy();
     expect(screen.getByText(/placeholder SHA-256 hashes/i)).toBeTruthy();
     expect(screen.queryByText(/Ready for G1 freeze/i)).toBeNull();
@@ -281,5 +282,77 @@ describe('ProblemSpec persistence workflow', () => {
     expect(metricNameInput.matches(':disabled')).toBe(true);
     expect(metricDirectionSelect.matches(':disabled')).toBe(true);
     expect(within(builder).getByText(/Metrics JSON cannot be parsed right now/i)).toBeTruthy();
+  });
+
+  it('collapses the Advanced raw JSON manifest by default, toggles on summary click, and auto-opens on invalid JSON', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [], total: 0 })));
+    const { container } = render(<ProblemSpecPanel />);
+    fireEvent.change(screen.getByLabelText('Research question'), { target: { value: 'Verify progressive disclosure' } });
+    fireEvent.change(screen.getByLabelText('Method family'), { target: { value: 'attention' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to manifest' }));
+
+    const summary = screen.getByText(/Advanced raw JSON manifest \(13 sections\)/i).closest('summary');
+    const details = container.querySelector('details');
+    expect(summary).not.toBeNull();
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(false);
+
+    fireEvent.click(summary!);
+    await waitFor(() => expect(details!.open).toBe(true));
+
+    fireEvent.click(summary!);
+    await waitFor(() => expect(details!.open).toBe(false));
+
+    const metricsField = screen.getByLabelText('Metrics and directions (JSON)');
+    fireEvent.change(metricsField, { target: { value: '{invalid_json' } });
+    await waitFor(() => expect(details!.open).toBe(true));
+    expect(metricsField.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('keeps Advanced raw JSON manifest open while JSON errors exist even after summary click, focuses invalid field, and allows collapse once fixed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [], total: 0 })));
+    const { container } = render(<ProblemSpecPanel />);
+    fireEvent.change(screen.getByLabelText('Research question'), { target: { value: 'Verify details DOM sync' } });
+    fireEvent.change(screen.getByLabelText('Method family'), { target: { value: 'attention' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to manifest' }));
+
+    const summary = screen.getByText(/Advanced raw JSON manifest \(13 sections\)/i).closest('summary');
+    const details = container.querySelector('details');
+    expect(summary).not.toBeNull();
+    expect(details).not.toBeNull();
+
+    // Open <details> on step 2
+    fireEvent.click(summary!);
+    await waitFor(() => expect(details!.open).toBe(true));
+
+    // Enter invalid JSON in Metrics and directions (JSON)
+    const metricsField = screen.getByLabelText('Metrics and directions (JSON)');
+    fireEvent.change(metricsField, { target: { value: '{invalid' } });
+    await waitFor(() => expect(details!.open).toBe(true));
+
+    // Clicking <summary> while hasJsonErrors === true must keep <details> open
+    fireEvent.click(summary!);
+    await waitFor(() => expect(details!.open).toBe(true));
+
+    // Click Format all JSON -> stays open and focuses #problem-spec-section-metrics
+    const formatAllButton = screen.getByRole('button', { name: 'Format all JSON' });
+    formatAllButton.focus();
+    fireEvent.click(formatAllButton);
+    expect(details!.open).toBe(true);
+    expect(document.activeElement?.id).toBe('problem-spec-section-metrics');
+
+    // Click Review and freeze -> stays open and focuses #problem-spec-section-metrics
+    const reviewButton = screen.getByRole('button', { name: 'Review and freeze' });
+    reviewButton.focus();
+    fireEvent.click(reviewButton);
+    expect(details!.open).toBe(true);
+    expect(document.activeElement?.id).toBe('problem-spec-section-metrics');
+
+    // Fix JSON back to valid '{}' -> stays open, then allows user to collapse on summary click
+    fireEvent.change(metricsField, { target: { value: '{}' } });
+    await waitFor(() => expect(details!.open).toBe(true));
+
+    fireEvent.click(summary!);
+    await waitFor(() => expect(details!.open).toBe(false));
   });
 });

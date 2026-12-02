@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Activity,
   BookOpen,
@@ -67,8 +68,28 @@ const WORKSPACE_LOCATION_EVENT = 'fgl-workspace-location-change';
 const WALKTHROUGH_EVENT = 'fgl-walkthrough-change';
 const WALKTHROUGH_STORAGE_KEY = 'fgl-sample-walkthrough-v1';
 
+export type WorkbenchMode = 'quick' | 'campaign';
+export const WORKBENCH_MODE_STORAGE_KEY = 'fgl-workbench-mode-v1';
+export const WORKBENCH_MODE_EVENT = 'fgl-workbench-mode-change';
+
+export interface QuickFlowStep {
+  step: string;
+  label: string;
+  hint?: string;
+  done?: boolean;
+  active?: boolean;
+  onSelect?: () => void;
+}
+
+const DEFAULT_QUICK_FLOW_STEPS: readonly QuickFlowStep[] = [
+  { step: '01', label: '1. Import Paper', hint: 'Import an arXiv HTML paper or local .tex source' },
+  { step: '02', label: '2. Review Variables', hint: 'Select an equation node and review symbol contracts' },
+  { step: '03', label: '3. Verify Derivation', hint: 'Check a rewrite or derivation chain in the sandbox' },
+  { step: '04', label: '4. Export Report', hint: 'Download a Markdown (.md) or LaTeX (.tex) report' },
+];
+
 export function syncWorkspaceQueryParam(
-  key: 'paper_id' | 'spec_id' | 'candidate_id',
+  key: 'paper_id' | 'spec_id' | 'candidate_id' | 'mode',
   value: string | null,
 ) {
   if (typeof window === 'undefined') return;
@@ -83,13 +104,19 @@ export function syncWorkspaceQueryParam(
 }
 
 export function withContext(href: string, params: URLSearchParams) {
-  const query = new URLSearchParams();
-  for (const key of ['paper_id', 'spec_id', 'candidate_id']) {
+  const [rawPath, anchor] = href.split('#');
+  const queryIndex = rawPath.indexOf('?');
+  const path = queryIndex === -1 ? rawPath : rawPath.slice(0, queryIndex);
+  const existingQuery = queryIndex === -1 ? '' : rawPath.slice(queryIndex + 1);
+  const query = new URLSearchParams(existingQuery);
+  for (const key of ['paper_id', 'spec_id', 'candidate_id', 'mode'] as const) {
+    if (query.has(key)) continue;
     const value = params.get(key);
-    if (value) query.set(key, value);
+    if (!value) continue;
+    if (key === 'mode' && value !== 'quick' && value !== 'campaign') continue;
+    query.set(key, value);
   }
   const suffix = query.toString();
-  const [path, anchor] = href.split('#');
   return `${path}${suffix ? `?${suffix}` : ''}${anchor ? `#${anchor}` : ''}`;
 }
 
@@ -162,19 +189,138 @@ export function useSampleWalkthrough() {
   return { walkthroughEnabled: enabled, setWalkthrough };
 }
 
+function readWorkbenchModeSnapshot(
+  routeStage?: 'graph' | 'spec' | 'compatibility' | 'proposals' | 'reports',
+  initialMode?: WorkbenchMode,
+): WorkbenchMode {
+  if (routeStage && routeStage !== 'graph') return 'campaign';
+  if (typeof window === 'undefined') {
+    return initialMode ?? (routeStage === 'graph' ? 'quick' : 'campaign');
+  }
+  const urlMode = new URLSearchParams(window.location.search).get('mode');
+  if (urlMode === 'quick' || urlMode === 'campaign') return urlMode;
+  // The router may strip ?mode= during hydration; the server-read mode is the deep link.
+  if (initialMode) return initialMode;
+  try {
+    const stored = window.localStorage?.getItem(WORKBENCH_MODE_STORAGE_KEY);
+    if (stored === 'quick' || stored === 'campaign') return stored;
+  } catch {
+    // Ignore unavailable storage in restricted contexts.
+  }
+  return 'quick';
+}
+
+export function useWorkbenchMode(
+  routeStage?: 'graph' | 'spec' | 'compatibility' | 'proposals' | 'reports',
+  initialMode?: WorkbenchMode,
+) {
+  const mode = useSyncExternalStore<WorkbenchMode>(
+    (onStoreChange) => {
+      if (typeof window === 'undefined') return () => {};
+      window.addEventListener('popstate', onStoreChange);
+      window.addEventListener(WORKSPACE_LOCATION_EVENT, onStoreChange);
+      window.addEventListener('storage', onStoreChange);
+      window.addEventListener(WORKBENCH_MODE_EVENT, onStoreChange);
+      return () => {
+        window.removeEventListener('popstate', onStoreChange);
+        window.removeEventListener(WORKSPACE_LOCATION_EVENT, onStoreChange);
+        window.removeEventListener('storage', onStoreChange);
+        window.removeEventListener(WORKBENCH_MODE_EVENT, onStoreChange);
+      };
+    },
+    () => readWorkbenchModeSnapshot(routeStage, initialMode),
+    () => initialMode ?? (routeStage === 'graph' ? 'quick' : 'campaign'),
+  );
+
+  const setWorkbenchMode = useCallback(
+    (next: WorkbenchMode) => {
+      try {
+        window.localStorage?.setItem(WORKBENCH_MODE_STORAGE_KEY, next);
+      } catch {
+        // Ignore unavailable storage in restricted contexts.
+      }
+      if (typeof window !== 'undefined') {
+        if (!routeStage || routeStage === 'graph') {
+          syncWorkspaceQueryParam('mode', next);
+        }
+        window.dispatchEvent(new Event(WORKBENCH_MODE_EVENT));
+      }
+    },
+    [routeStage],
+  );
+
+  return { mode, setWorkbenchMode };
+}
+
+export function WorkbenchModeSwitcher({
+  mode,
+  onSelectMode,
+  quickHref,
+}: {
+  mode: WorkbenchMode;
+  onSelectMode?: (next: WorkbenchMode) => void;
+  quickHref?: string;
+}) {
+  function persistQuickMode() {
+    try {
+      window.localStorage?.setItem(WORKBENCH_MODE_STORAGE_KEY, 'quick');
+    } catch {
+      // Ignore unavailable storage in restricted contexts.
+    }
+  }
+
+  return (
+    <fieldset className="view-mode-toggle" aria-label="Workbench mode">
+      {quickHref && mode !== 'quick' ? (
+        <Link
+          href={quickHref}
+          className="view-mode-btn items-center whitespace-nowrap no-underline"
+          title="Switch to Quick Workbench on /graph"
+          onClick={() => {
+            persistQuickMode();
+            onSelectMode?.('quick');
+          }}
+        >
+          Quick Workbench
+        </Link>
+      ) : (
+        <button
+          type="button"
+          className={`view-mode-btn items-center whitespace-nowrap${mode === 'quick' ? ' is-active' : ''}`}
+          aria-pressed={mode === 'quick'}
+          title="Streamlined paper import, variable review, derivation check & report export"
+          onClick={() => onSelectMode?.('quick')}
+        >
+          Quick Workbench
+        </button>
+      )}
+      <button
+        type="button"
+        className={`view-mode-btn items-center whitespace-nowrap${mode === 'campaign' ? ' is-active' : ''}`}
+        aria-pressed={mode === 'campaign'}
+        title="Full 5-stage campaign and specification workflow"
+        onClick={() => onSelectMode?.('campaign')}
+      >
+        Campaign / Spec
+      </button>
+    </fieldset>
+  );
+}
+
 export function useWorkbenchStageShortcuts(params: URLSearchParams) {
+  const router = useRouter();
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const index = Number(event.key) - 1;
       if (index >= 0 && index < RESEARCH_STAGES.length) {
         event.preventDefault();
-        window.location.assign(withContext(RESEARCH_STAGES[index].href, params));
+        router.push(withContext(RESEARCH_STAGES[index].href, params));
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [params]);
+  }, [params, router]);
 }
 
 export default function StageNav({
@@ -223,6 +369,8 @@ export default function StageNav({
   );
 }
 
+const QUICK_FLOW_ICONS = [Network, FileCode2, ShieldCheck, FileText] as const;
+
 export function WorkbenchLeftSpine({
   user,
   collapsed = false,
@@ -233,6 +381,8 @@ export function WorkbenchLeftSpine({
   isSearchOpen,
   showWalkthroughToggle = false,
   completedSteps,
+  mode = 'campaign',
+  quickFlowSteps,
   children,
 }: {
   user: { displayName: string; email?: string };
@@ -244,6 +394,8 @@ export function WorkbenchLeftSpine({
   isSearchOpen?: boolean;
   showWalkthroughToggle?: boolean;
   completedSteps?: Partial<Record<'/graph' | '/spec' | '/compatibility' | '/proposals' | '/reports', boolean>>;
+  mode?: WorkbenchMode;
+  quickFlowSteps?: readonly QuickFlowStep[];
   children?: ReactNode;
 }) {
   const { pathname, params } = useWorkspaceLocation();
@@ -254,6 +406,7 @@ export function WorkbenchLeftSpine({
   const paperContext = activePaperLabel ?? (paperParam ? `arXiv:${paperParam}` : 'None pinned');
   const specParam = params.get('spec_id');
   const specContext = activeSpecLabel ?? (specParam ? `${specParam.slice(0, 14)}…` : 'Unfrozen draft');
+  const resolvedQuickSteps = quickFlowSteps ?? DEFAULT_QUICK_FLOW_STEPS;
 
   return (
     <aside className={`wb-sidebar${collapsed ? ' is-collapsed' : ''}`} aria-label="Workspace navigation">
@@ -293,21 +446,78 @@ export function WorkbenchLeftSpine({
           <span className="wb-context-key">Paper</span>
           <code className="wb-context-val" title={paperContext}>{paperContext}</code>
         </div>
-        <div className="wb-context-row">
-          <span className={`wb-status-dot ${specParam || activeSpecLabel ? 'is-ready' : 'is-pending'}`} aria-hidden="true" />
-          <span className="wb-context-key">Spec</span>
-          <code className="wb-context-val" title={specParam ?? specContext}>{specContext}</code>
+        {mode !== 'quick' ? (
+          <div className="wb-context-row">
+            <span className={`wb-status-dot ${specParam || activeSpecLabel ? 'is-ready' : 'is-pending'}`} aria-hidden="true" />
+            <span className="wb-context-key">Spec</span>
+            <code className="wb-context-val" title={specParam ?? specContext}>{specContext}</code>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Mode-aware Navigation: 4-step Quick Flow vs 5-step Research pipeline */}
+      {mode === 'quick' ? (
+        <div className="wb-sidebar-section">
+          <p className="wb-section-heading">Quick workbench flow</p>
+          <nav className="flex flex-col gap-0.5 w-full" aria-label="Quick workbench flow">
+            {resolvedQuickSteps.map((item, idx) => {
+              const StepIcon = QUICK_FLOW_ICONS[idx] ?? FileText;
+              const stepClass = `flex items-center gap-2 min-h-8 px-2 py-1 rounded-md text-[12.5px] font-medium text-left w-full transition-colors ${
+                item.active
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-foreground hover:bg-muted/60'
+              }`;
+              const inner = (
+                <>
+                  <span
+                    className={`wb-status-dot ${item.active ? 'bg-white!' : item.done ? 'is-ready' : 'is-pending'}`}
+                    aria-hidden="true"
+                  />
+                  <StepIcon size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate flex-1">{item.label}</span>
+                  {item.done ? (
+                    <span
+                      className={`text-[10px] font-mono ${item.active ? 'text-primary-foreground/90' : 'text-muted-foreground'}`}
+                      aria-hidden="true"
+                    >
+                      Done
+                    </span>
+                  ) : null}
+                </>
+              );
+              return item.onSelect ? (
+                <button
+                  key={item.step}
+                  type="button"
+                  className={stepClass}
+                  title={item.hint}
+                  aria-current={item.active ? 'step' : undefined}
+                  onClick={item.onSelect}
+                >
+                  {inner}
+                </button>
+              ) : (
+                <div
+                  key={item.step}
+                  className={stepClass}
+                  title={item.hint}
+                  aria-current={item.active ? 'step' : undefined}
+                >
+                  {inner}
+                </div>
+              );
+            })}
+          </nav>
         </div>
-      </div>
+      ) : (
+        <div className="wb-sidebar-section">
+          <p className="wb-section-heading">Research pipeline</p>
+          <StageNav orientation="vertical" completedSteps={completedSteps} />
+        </div>
+      )}
 
-      {/* Vertical 5-Step Pipeline */}
-      <div className="wb-sidebar-section">
-        <p className="wb-section-heading">Research pipeline</p>
-        <StageNav orientation="vertical" completedSteps={completedSteps} />
-      </div>
-
-      {/* Interactive Sample Walkthrough Toggle (Perceived UX Cold-Start Cure) */}
-      {showWalkthroughToggle ? (
+      {/* Interactive Sample Walkthrough Toggle (Campaign mode only) */}
+      {mode !== 'quick' && showWalkthroughToggle ? (
         <div className="wb-walkthrough-box">
           <button
             type="button"
@@ -443,7 +653,8 @@ export function WorkspaceShell({
           : 'Workspace');
 
   return (
-    <main
+    <div
+      data-workbench-mode="campaign"
       className={`wb-shell standalone-stage-page${leftCollapsed ? ' is-left-collapsed' : ''}${
         !inspector || rightCollapsed ? ' is-right-collapsed' : ''
       } ${className}`.trim()}
@@ -453,6 +664,7 @@ export function WorkspaceShell({
         collapsed={leftCollapsed}
         onCollapse={() => setLeftCollapsed(true)}
         showWalkthroughToggle={showWalkthroughToggle}
+        mode="campaign"
       />
 
       <div className="wb-center-column">
@@ -474,6 +686,10 @@ export function WorkspaceShell({
             <span className="wb-breadcrumb-current">{breadcrumbLabel}</span>
           </div>
           <div className="wb-subbar-right">
+            <WorkbenchModeSwitcher
+              mode="campaign"
+              quickHref={withContext('/graph?mode=quick', params)}
+            />
             {headerActions}
             {inspector ? (
               <button
@@ -494,7 +710,7 @@ export function WorkspaceShell({
             ) : null}
           </div>
         </header>
-        <div className="wb-main-scroll">{children}</div>
+        <main className="wb-main-scroll">{children}</main>
       </div>
 
       {inspector ? (
@@ -517,6 +733,6 @@ export function WorkspaceShell({
           <div className="wb-inspector-body">{inspector}</div>
         </aside>
       ) : null}
-    </main>
+    </div>
   );
 }

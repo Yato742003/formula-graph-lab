@@ -15,6 +15,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ArrowRight,
+  ChevronDown,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { syncWorkspaceQueryParam } from '@/components/workspace-shell';
@@ -139,12 +140,10 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
   const [busy, setBusy] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
   const [builderDrafts, setBuilderDrafts] = useState<Record<string, { source: string; text: string }>>({});
+  const [rawJsonOpen, setRawJsonOpen] = useState(false);
+  const rawJsonDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const inFlight = useRef(false);
   const retry = useRef<{ body: string; key: string } | null>(null);
-
-  const loadBenchmarkTemplate = () => {
-    fillValid3DGSManifest();
-  };
 
   const fillValid3DGSManifest = () => {
     setTask('Compress 3D Gaussian Splatting anchor latent coordinates with deterministic entropy coding (arXiv:2609.30245)');
@@ -338,6 +337,10 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
           JSON.parse(fields[key]);
         } catch {
           setNotice(`${label}: enter valid JSON before continuing.`);
+          if (rawJsonDetailsRef.current) {
+            rawJsonDetailsRef.current.open = true;
+          }
+          setRawJsonOpen(true);
           document.getElementById(`problem-spec-section-${key}`)?.focus();
           return;
         }
@@ -363,6 +366,10 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
       if (label) setNotice(`${label} formatted.`);
     } catch (error) {
       setNotice(`${label ?? key}: Invalid JSON — ${error instanceof Error ? error.message : 'fix syntax before formatting.'}`);
+      if (rawJsonDetailsRef.current) {
+        rawJsonDetailsRef.current.open = true;
+      }
+      setRawJsonOpen(true);
       document.getElementById(`problem-spec-section-${key}`)?.focus();
     }
   }
@@ -374,6 +381,10 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
         next[key] = JSON.stringify(JSON.parse(fields[key]), null, 2);
       } catch (error) {
         setNotice(`${label}: Invalid JSON — ${error instanceof Error ? error.message : 'fix syntax before formatting.'}`);
+        if (rawJsonDetailsRef.current) {
+          rawJsonDetailsRef.current.open = true;
+        }
+        setRawJsonOpen(true);
         document.getElementById(`problem-spec-section-${key}`)?.focus();
         return;
       }
@@ -586,6 +597,13 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
   const isErrorNotice = notice.includes('Could not save') || notice.includes('Invalid') ||
     notice.includes('before continuing');
   const isDefaultDraftNotice = !notice || notice === 'Draft (unfrozen)';
+  const hasJsonErrors = sections.some(([key]) => jsonFieldError(key) !== null);
+
+  useEffect(() => {
+    if (step === 2 && rawJsonDetailsRef.current) {
+      rawJsonDetailsRef.current.open = rawJsonOpen || hasJsonErrors;
+    }
+  }, [step, rawJsonOpen, hasJsonErrors]);
   const manifestSummary = step === 2 ? summarizeManifest(fields) : null;
   const metricsParsed = step === 2 ? parseJsonArray(fields.metrics) : { ok: false as const };
   const firstMetricObj = metricsParsed.ok && record(metricsParsed.items[0]) ? metricsParsed.items[0] : null;
@@ -636,7 +654,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium ${
               snapshot
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
             }`}>
               {snapshot ? <Lock size={11} /> : <FileCode2 size={11} />}
               {snapshot ? `Frozen v${snapshot.version}` : (parent ? `Revision of ${parent}` : 'New research problem')}
@@ -747,7 +765,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
             </p>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-400">
+          <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-400">
             <output className="block">{readinessNotice}</output>
           </div>
 
@@ -765,7 +783,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
               </Link>
               <Link
                 href={`/compatibility?spec_id=${encodeURIComponent(snapshot.spec_id)}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold shadow-xs transition-colors"
               >
                 <span>Proceed to Step 3: Check Compatibility</span>
                 <ArrowRight size={13} />
@@ -790,13 +808,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                 <FileCode2 size={15} className="text-primary" />
                 <h3 className="text-sm font-semibold text-foreground">1. Core Research Identity</h3>
               </div>
-              <button
-                type="button"
-                onClick={loadBenchmarkTemplate}
-                className="text-[11px] px-2 py-0.5 rounded border border-border/60 bg-background hover:bg-muted text-muted-foreground hover:text-foreground font-medium transition-colors cursor-pointer"
-              >
-                Use 3DGS question
-              </button>
+
             </div>
 
             {/* Quick Start Research Presets */}
@@ -984,7 +996,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                   ) : null}
                 </div>
                 {!metricsParsed.ok ? (
-                  <output aria-live="polite" className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                  <output aria-live="polite" className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                     <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
                     <span>Metrics JSON cannot be parsed right now. Fix the raw JSON section below to edit visually.</span>
                   </output>
@@ -1041,7 +1053,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                 <div className="md:col-span-5 rounded-lg border border-border/50 bg-card/70 p-3 space-y-2.5">
                   <span className="block text-xs font-semibold text-foreground">Primary guardrail</span>
                   {!guardrailsParsed.ok ? (
-                    <output aria-live="polite" className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <output aria-live="polite" className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                       <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
                       <span>Quality constraints JSON cannot be parsed right now. Fix the raw JSON section below to edit visually.</span>
                     </output>
@@ -1088,12 +1100,12 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                 <div className="md:col-span-7 rounded-lg border border-border/50 bg-card/70 p-3 space-y-2.5">
                   <span className="block text-xs font-semibold text-foreground">Pinned runtime</span>
                   {!hardwareParsed.ok || !backendParsed.ok ? (
-                    <output aria-live="polite" className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <output aria-live="polite" className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                       <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
                       <span>Hardware or backend JSON cannot be parsed right now. Fix the raw JSON section below to edit visually.</span>
                     </output>
                   ) : null}
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-[1fr_2fr_1fr]">
                     <div>
                       <label htmlFor="builder-hardware-target" className="block text-xs font-medium text-foreground mb-1">
                         Hardware target
@@ -1158,7 +1170,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                   ) : null}
                 </div>
                 {!budgetParsed.ok || !seedsValid ? (
-                  <output aria-live="polite" className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                  <output aria-live="polite" className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                     <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
                     <span>Budget or seeds JSON cannot be parsed right now. Fix the raw JSON section below to edit visually.</span>
                   </output>
@@ -1239,7 +1251,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
                   ) : null}
                 </div>
                 {!transformsParsed.ok ? (
-                  <output aria-live="polite" className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                  <output aria-live="polite" className="text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                     <AlertCircle size={12} aria-hidden="true" className="shrink-0" />
                     <span>Allowed transforms JSON cannot be parsed right now. Fix the raw JSON section below to edit visually.</span>
                   </output>
@@ -1273,9 +1285,22 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
               </div>
             </section>
 
-            <details open className="group rounded-xl border border-border/50 bg-background/40 p-4 space-y-4">
+            <details
+              ref={rawJsonDetailsRef}
+              open={rawJsonOpen || hasJsonErrors}
+              onToggle={e => {
+                if (hasJsonErrors && !e.currentTarget.open) {
+                  e.currentTarget.open = true;
+                  setRawJsonOpen(true);
+                  return;
+                }
+                setRawJsonOpen(e.currentTarget.open);
+              }}
+              className="group rounded-xl border border-border/50 bg-background/40 p-4 space-y-4"
+            >
               <summary className="cursor-pointer select-none flex items-center justify-between text-xs font-semibold text-foreground">
-                Advanced raw JSON manifest (13 sections) <span className="text-[11px] font-normal text-muted-foreground">Synced live with visual builder above</span>
+                <span>Advanced raw JSON manifest (13 sections) <span className="text-[11px] font-normal text-muted-foreground">Synced live with visual builder above</span></span>
+                <ChevronDown size={14} aria-hidden="true" className="shrink-0 transition-transform group-open:rotate-180" />
               </summary>
 
               {(
@@ -1471,7 +1496,7 @@ export default function ProblemSpecPanel({ showEvolution = true }: { showEvoluti
         <div className="space-y-2 text-xs">
           <div className="flex items-center justify-between p-2 rounded-md bg-muted/30">
             <span className="text-muted-foreground">Identity & Dtype</span>
-            <span className={`font-mono text-[11px] font-medium ${task && family ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+            <span className={`font-mono text-[11px] font-medium ${task && family ? 'text-emerald-800 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-400'}`}>
               {task && family ? `${family} · ${dtype}` : 'Drafting'}
             </span>
           </div>

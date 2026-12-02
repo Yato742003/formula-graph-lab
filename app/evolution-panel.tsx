@@ -3,6 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { FileText, GitBranch, RefreshCw, ShieldAlert, Square } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import {
+  buildEvolutionCampaignReport,
+  downloadTextReport,
+  type EvolutionCampaignReportInput,
+  type EvolutionCandidateEvaluationSummary,
+} from '@/lib/report-export';
 
 type EvolutionCampaignView = {
   evolutionId: string;
@@ -105,12 +111,127 @@ function parseSeedCandidateOptions(raw: unknown, specId: string): SeedCandidateO
   });
 }
 
+function parseEvaluationSummaryList(raw: unknown): EvolutionCandidateEvaluationSummary[] {
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid evolution evaluation list.');
+  }
+  return raw.map((item) => {
+    if (
+      !record(item) ||
+      typeof item.evaluation_id !== 'string' ||
+      typeof item.candidate_id !== 'string' ||
+      typeof item.candidate_hash !== 'string' ||
+      typeof item.operator !== 'string' ||
+      typeof item.semantics_class !== 'string' ||
+      typeof item.outcome !== 'string' ||
+      (item.failure_reason !== null && typeof item.failure_reason !== 'string') ||
+      !['search', 'validation', 'holdout'].includes(String(item.data_role)) ||
+      !Array.isArray(item.metrics)
+    ) {
+      throw new Error('Invalid evolution evaluation item.');
+    }
+    const metrics = item.metrics.map((metric) => {
+      if (
+        !record(metric) ||
+        typeof metric.name !== 'string' ||
+        typeof metric.value !== 'number' ||
+        !Number.isFinite(metric.value) ||
+        typeof metric.unit !== 'string' ||
+        !['minimize', 'maximize'].includes(String(metric.direction))
+      ) {
+        throw new Error('Invalid evolution evaluation metric.');
+      }
+      return {
+        name: metric.name,
+        value: metric.value,
+        unit: metric.unit,
+        direction: metric.direction as 'minimize' | 'maximize',
+      };
+    });
+    return {
+      evaluationId: item.evaluation_id,
+      candidateId: item.candidate_id,
+      candidateHash: item.candidate_hash,
+      operator: item.operator,
+      semanticsClass: item.semantics_class,
+      outcome: item.outcome,
+      failureReason: item.failure_reason,
+      dataRole: item.data_role as 'search' | 'validation' | 'holdout',
+      metrics,
+    };
+  });
+}
+
+function parseEvolutionReportPayload(
+  raw: unknown,
+  campaign: EvolutionCampaignView,
+): EvolutionCampaignReportInput {
+  if (
+    !record(raw) ||
+    raw.schema_version !== 'evolution-report.v1' ||
+    raw.evolution_id !== campaign.evolutionId ||
+    raw.problem_spec_id !== campaign.specId ||
+    typeof raw.report_hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(raw.report_hash) ||
+    typeof raw.problem_spec_hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(raw.problem_spec_hash) ||
+    !['active', 'search_stopped', 'finalists_frozen', 'stopped'].includes(String(raw.status)) ||
+    typeof raw.search_stop_reason !== 'string' ||
+    typeof raw.stop_reason !== 'string' ||
+    typeof raw.search_compute_cost !== 'number' ||
+    !Number.isFinite(raw.search_compute_cost) ||
+    typeof raw.confirmation_compute_cost !== 'number' ||
+    !Number.isFinite(raw.confirmation_compute_cost) ||
+    typeof raw.compute_unit !== 'string' ||
+    !Array.isArray(raw.pareto_archive) ||
+    !Array.isArray(raw.finalist_ids) ||
+    !Array.isArray(raw.winner_ids) ||
+    ![raw.pareto_archive, raw.finalist_ids, raw.winner_ids].every((ids) =>
+      ids.every((id) => typeof id === 'string'),
+    )
+  ) {
+    throw new Error('Invalid evolution report response.');
+  }
+  const comparedCandidates = parseEvaluationSummaryList(raw.compared_candidates);
+  const confirmationEvaluations =
+    raw.confirmation_evaluations !== undefined
+      ? parseEvaluationSummaryList(raw.confirmation_evaluations)
+      : [];
+  return {
+    evolutionId: raw.evolution_id,
+    specId: raw.problem_spec_id,
+    specHash: raw.problem_spec_hash,
+    reportHash: raw.report_hash,
+    status: raw.status as EvolutionCampaignView['status'],
+    searchStopReason: raw.search_stop_reason,
+    stopReason: raw.stop_reason,
+    generation: campaign.generation,
+    comparedCount: Math.max(campaign.comparedCount, comparedCandidates.length),
+    paretoIds: raw.pareto_archive as string[],
+    finalistIds: raw.finalist_ids as string[],
+    winnerIds: raw.winner_ids as string[],
+    finalistCount: (raw.finalist_ids as string[]).length,
+    winnerCount: (raw.winner_ids as string[]).length,
+    searchComputeCost: raw.search_compute_cost,
+    confirmationComputeCost: raw.confirmation_compute_cost,
+    computeUnit: raw.compute_unit,
+    comparedCandidates,
+    confirmationEvaluations,
+    reportSource: 'server_evolution_report',
+    claimScope: 'synthetic_operator_only_no_product_claim',
+  };
+}
+
 export default function EvolutionPanel({ specId }: { specId: string }) {
   const [campaign, setCampaign] = useState<EvolutionCampaignView | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [notice, setNotice] = useState('Loading bounded-search history…');
   const [busy, setBusy] = useState(false);
+  const [exportingSpecId, setExportingSpecId] = useState<string | null>(null);
+  const exporting = exportingSpecId === specId;
   const [revision, setRevision] = useState(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const activeSpecIdRef = useRef(specId);
   const startRetry = useRef<{ specId: string; key: string } | null>(null);
   const stopRetry = useRef<{ evolutionId: string; key: string } | null>(null);
   const [seedId, setSeedId] = useState('');
@@ -279,6 +400,95 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
     }
   }
 
+  useEffect(() => {
+    activeSpecIdRef.current = specId;
+    return () => {
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+      setExportingSpecId(null);
+    };
+  }, [specId]);
+
+  async function exportReport(format: 'md' | 'tex') {
+    const targetCampaign = campaign;
+    const requestSpecId = specId;
+    if (!targetCampaign || exporting) return;
+    exportAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportingSpecId(requestSpecId);
+    try {
+      let reportInput: EvolutionCampaignReportInput;
+      let usedFallback = false;
+      try {
+        const response = await fetch(
+          `/api/research/evolution/${encodeURIComponent(targetCampaign.evolutionId)}/report`,
+          { cache: 'no-store', signal: controller.signal },
+        );
+        if (controller.signal.aborted || activeSpecIdRef.current !== requestSpecId) return;
+        if (!response.ok) {
+          throw new Error(`Report request rejected (${response.status}).`);
+        }
+        const raw: unknown = await response.json();
+        if (controller.signal.aborted || activeSpecIdRef.current !== requestSpecId) return;
+        reportInput = parseEvolutionReportPayload(raw, targetCampaign);
+      } catch {
+        if (controller.signal.aborted || activeSpecIdRef.current !== requestSpecId) return;
+        usedFallback = true;
+        reportInput = {
+          evolutionId: targetCampaign.evolutionId,
+          specId: targetCampaign.specId,
+          specHash: null,
+          reportHash: null,
+          status: targetCampaign.status,
+          searchStopReason: targetCampaign.searchStopReason,
+          stopReason: targetCampaign.stopReason,
+          generation: targetCampaign.generation,
+          comparedCount: targetCampaign.comparedCount,
+          paretoIds: targetCampaign.paretoIds,
+          finalistIds: [],
+          winnerIds: [],
+          finalistCount: targetCampaign.finalistCount,
+          winnerCount: targetCampaign.winnerCount,
+          searchComputeCost: null,
+          confirmationComputeCost: null,
+          computeUnit: null,
+          comparedCandidates: [],
+          confirmationEvaluations: [],
+          reportSource: 'summary_fallback_report_unavailable',
+          claimScope: 'synthetic_operator_only_no_product_claim',
+        };
+      }
+      if (controller.signal.aborted || activeSpecIdRef.current !== requestSpecId) return;
+      const bundle = buildEvolutionCampaignReport(reportInput);
+      if (format === 'md') {
+        downloadTextReport(
+          `${bundle.filenameBase}.md`,
+          bundle.markdown,
+          'text/markdown;charset=utf-8',
+        );
+      } else {
+        downloadTextReport(
+          `${bundle.filenameBase}.tex`,
+          bundle.latex,
+          'application/x-tex;charset=utf-8',
+        );
+      }
+      setNotice(
+        usedFallback
+          ? `Full evolution report endpoint was unavailable; exported summary ledger (${bundle.filenameBase}.${format}) without evaluation breakdown or report hash.`
+          : `Exported ${bundle.filenameBase}.${format} from server evolution report.`,
+      );
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
+      if (!controller.signal.aborted && activeSpecIdRef.current === requestSpecId) {
+        setExportingSpecId((current) => (current === requestSpecId ? null : current));
+      }
+    }
+  }
+
   return (
     <section aria-label="Evolution campaign" className="rounded-xl border border-border/60 bg-card p-5 shadow-xs space-y-4">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/40 pb-3">
@@ -287,7 +497,7 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
             <GitBranch size={17} />
           </span>
           <div>
-            <h3 className="text-sm font-semibold text-foreground">Evolution search (E1)</h3>
+            <h2 className="text-sm font-semibold text-foreground">Evolution search (E1)</h2>
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
               Frozen budgets, Pareto lineage and locked confirmation—never browser-supplied fitness.
             </p>
@@ -432,15 +642,33 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
           </button>
         ) : null}
         {campaign ? (
-          <a
-            href={`/api/research/evolution/${encodeURIComponent(campaign.evolutionId)}/report`}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-2 text-xs font-medium text-foreground"
-          >
-            <FileText size={12} />
-            Open campaign report
-          </a>
+          <>
+            <a
+              href={`/api/research/evolution/${encodeURIComponent(campaign.evolutionId)}/report`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-2 text-xs font-medium text-foreground"
+            >
+              <FileText size={12} />
+              Open campaign report
+            </a>
+            <button
+              type="button"
+              disabled={busy || exporting}
+              onClick={() => void exportReport('md')}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-2 text-xs font-medium text-foreground disabled:opacity-50"
+            >
+              Export .md
+            </button>
+            <button
+              type="button"
+              disabled={busy || exporting}
+              onClick={() => void exportReport('tex')}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border/60 px-3 py-2 text-xs font-medium text-foreground disabled:opacity-50"
+            >
+              Export .tex
+            </button>
+          </>
         ) : null}
         {campaign && campaign.comparedCount > 0 ? (
           <a href={`/api/research/evolution/${campaign.evolutionId}/bundle`} target="_blank" rel="noreferrer"

@@ -21,6 +21,14 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { ArrowRight, CheckCircle2, CircleDashed, Copy } from 'lucide-react';
+import {
+  buildCampaignSpecReport,
+  downloadTextReport,
+} from '@/lib/report-export';
+import {
+  useWorkspaceLocation,
+  withContext,
+} from '@/components/workspace-shell';
 
 type ProblemOption = {
   specId: string;
@@ -1342,16 +1350,19 @@ export default function ResearchMovePanel({
   mappingsState,
   mappingsPartial,
   surface = 'workspace',
+  reloadSignal = 0,
 }: {
   mappings: CompatibilityView[];
   mappingsState: 'loading' | 'loaded' | 'unavailable';
   mappingsPartial: boolean;
   surface?: 'workspace' | 'proposals' | 'reports';
+  reloadSignal?: number;
 }) {
+  const { params } = useWorkspaceLocation();
   const [problems, setProblems] = useState<ProblemOption[]>([]);
   const [problemState, setProblemState] = useState<
     'loading' | 'loaded' | 'unavailable'
-  >('loading');
+  >(surface === 'reports' ? 'loaded' : 'loading');
   const [partialProblems, setPartialProblems] = useState(false);
   const [specId, setSpecId] = useState('');
   const [mappingId, setMappingId] = useState('');
@@ -1367,6 +1378,11 @@ export default function ResearchMovePanel({
     candidateId: string;
     activityId: string;
     state: 'loading' | 'downloaded' | 'unavailable';
+  } | null>(null);
+  const [reportExportNotice, setReportExportNotice] = useState<{
+    candidateId: string;
+    activityId: string;
+    message: string;
   } | null>(null);
   const [candidateHistory, setCandidateHistory] = useState<CandidateReceipt[]>(
     [],
@@ -1390,7 +1406,11 @@ export default function ResearchMovePanel({
   const [dialogOpen, setDialogOpen] = useState(surface !== 'workspace');
   const [requestedCandidateId, setRequestedCandidateId] = useState('');
   const pendingCandidateLink = useRef(true);
-  const [notice, setNotice] = useState('Loading frozen ProblemSpecs…');
+  const [notice, setNotice] = useState(
+    surface === 'reports'
+      ? 'Select a saved candidate to inspect or replay.'
+      : 'Loading frozen ProblemSpecs…',
+  );
   const [busy, setBusy] = useState(false);
   const [researchCaseBusy, setResearchCaseBusy] = useState(false);
   const inFlight = useRef(false);
@@ -1443,6 +1463,12 @@ export default function ResearchMovePanel({
     bundleExportAttempt.activityId === receipt.activityId
       ? bundleExportAttempt
       : null;
+  const activeReportExportNotice =
+    receipt &&
+    reportExportNotice?.candidateId === receipt.candidateId &&
+    reportExportNotice.activityId === receipt.activityId
+      ? reportExportNotice.message
+      : null;
   const parsedWeight = weight.trim() === '' ? Number.NaN : Number(weight);
   const canCompile = Boolean(
     selectedSpec &&
@@ -1473,6 +1499,7 @@ export default function ResearchMovePanel({
   );
 
   useEffect(() => {
+    if (surface === 'reports') return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -1502,18 +1529,16 @@ export default function ResearchMovePanel({
         if (!controller.signal.aborted) {
           setProblemState('unavailable');
           setNotice(
-            surface === 'reports'
-              ? 'Saved workspace records could not be loaded. Refresh once the graph service is reachable; existing evidence is unchanged.'
-              : 'Research records could not be loaded. Refresh the page before compiling; no candidate has been created.',
+            'Research records could not be loaded. Refresh the page before compiling; no candidate has been created.',
           );
         }
       }
     })();
     return () => controller.abort();
-  }, [surface]);
+  }, [surface, reloadSignal]);
 
   useEffect(() => {
-    if (!dialogOpen) return;
+    if (!dialogOpen || surface === 'proposals') return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -1550,7 +1575,7 @@ export default function ResearchMovePanel({
       }
     })();
     return () => controller.abort();
-  }, [candidateHistoryOffset, candidateHistoryRevision, dialogOpen]);
+  }, [candidateHistoryOffset, candidateHistoryRevision, dialogOpen, surface, reloadSignal]);
 
   useEffect(
     () => () => {
@@ -1561,7 +1586,7 @@ export default function ResearchMovePanel({
   );
 
   useEffect(() => {
-    if (!dialogOpen) return;
+    if (!dialogOpen || surface === 'reports') return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -1579,7 +1604,7 @@ export default function ResearchMovePanel({
       }
     })();
     return () => controller.abort();
-  }, [dialogOpen, proposalRevision]);
+  }, [dialogOpen, proposalRevision, surface, reloadSignal]);
 
   async function reviewProposal(
     proposal: ProposalView,
@@ -1671,6 +1696,7 @@ export default function ResearchMovePanel({
   }
 
   async function compile(parent?: CandidateReceipt, proposal?: ProposalView) {
+    if (inFlight.current || busy) return;
     const activeSpec = proposal
       ? problems.find((problem) => problem.specId === proposal.specId)
       : parent
@@ -1679,12 +1705,58 @@ export default function ResearchMovePanel({
     const proposalBindings = proposal && record(proposal.transform.bindings)
       ? proposal.transform.bindings
       : null;
-    const proposalMixtureParent =
+    let proposalMixtureParent =
       proposalBindings && typeof proposalBindings.mixture === 'string'
         ? candidateHistory.find((candidate) =>
             candidate.candidateId === proposalBindings.mixture,
           )
         : undefined;
+    if (
+      surface === 'proposals' &&
+      proposal?.operator === 'lower_mixture_to_concatenation' &&
+      proposalBindings &&
+      typeof proposalBindings.mixture === 'string' &&
+      !proposalMixtureParent &&
+      activeSpec &&
+      proposal.review?.decision === 'accept_for_compilation'
+    ) {
+      inFlight.current = true;
+      setBusy(true);
+      let lookupFailed = false;
+      try {
+        const fetched: CandidateReceipt[] = [];
+        let total = 0;
+        // # ponytail: capped at 500 candidates on client lookup; upgrade: add GET /v1/research/candidates/:id endpoint
+        for (let offset = 0; offset < 500; offset += 50) {
+          const candidatesResponse = await fetch(`/api/research/candidates?limit=50&offset=${offset}`);
+          if (!candidatesResponse.ok) throw new Error('Candidate history unavailable.');
+          const page = parseCandidateHistory(await candidatesResponse.json());
+          fetched.push(...page.items);
+          total = page.total;
+          proposalMixtureParent = page.items.find(
+            (candidate) => candidate.candidateId === proposalBindings.mixture,
+          );
+          if (proposalMixtureParent || offset + page.items.length >= total || page.items.length === 0) {
+            break;
+          }
+        }
+        setCandidateHistory(fetched);
+        setCandidateHistoryTotal(total);
+        setCandidateHistoryState('loaded');
+      } catch {
+        lookupFailed = true;
+        setCandidateHistoryState('unavailable');
+        setProposalReviewNotices((current) => ({
+          ...current,
+          [proposal.proposalId]:
+            'Saved candidate history is unavailable to resolve the mixture parent; retry before compiling.',
+        }));
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+      if (lookupFailed) return;
+    }
     const activeMapping = proposal
       ? proposal.operator === 'mix_positive_feature_maps' && proposalBindings &&
         typeof proposalBindings.left === 'string' &&
@@ -2072,6 +2144,63 @@ export default function ResearchMovePanel({
     }
   }
 
+  function exportReplayReport(format: 'md' | 'tex') {
+    const activeReceipt = receipt;
+    const activeReport = reportAttempt?.report;
+    if (!activeReceipt || !activeReport) return;
+    const matchingSpec = problems.find((problem) => problem.specId === activeReceipt.specId);
+    const bundle = buildCampaignSpecReport({
+      candidateId: activeReceipt.candidateId,
+      activityId: activeReceipt.activityId,
+      specId: activeReceipt.specId,
+      specTask: matchingSpec?.task,
+      specVersion: matchingSpec?.version,
+      createdAt: activeReceipt.createdAt,
+      operator: activeReport.operator,
+      operatorVersion: activeReport.operatorVersion,
+      semantics: activeReport.semantics,
+      compatibilityMappingId:
+        activeReport.compatibilityMappingId || activeReceipt.mappingId,
+      parents: activeReceipt.parents,
+      sourceProposalId: activeReceipt.sourceProposalId,
+      obligations: activeReceipt.obligations,
+      reportHash: activeReport.reportHash,
+      bundleHash: activeReport.bundleHash,
+      proposalReviewStatus: activeReport.proposalReviewStatus,
+      sourceRefs: activeReport.sourceRefs,
+      lineageAssertionIds: activeReport.lineageAssertionIds,
+      checks: activeReport.checks,
+      policyDecisions: activeReport.policyDecisions,
+      numericalFixtures: activeReport.numericalFixtures,
+      researchCases: activeReport.researchCases,
+      empiricalExperiment: activeReport.empiricalExperiment,
+      limitations: activeReport.limitations,
+    });
+    if (format === 'md') {
+      downloadTextReport(
+        `${bundle.filenameBase}.md`,
+        bundle.markdown,
+        'text/markdown;charset=utf-8',
+      );
+      setReportExportNotice({
+        candidateId: activeReceipt.candidateId,
+        activityId: activeReceipt.activityId,
+        message: `Exported ${bundle.filenameBase}.md`,
+      });
+    } else {
+      downloadTextReport(
+        `${bundle.filenameBase}.tex`,
+        bundle.latex,
+        'application/x-tex;charset=utf-8',
+      );
+      setReportExportNotice({
+        candidateId: activeReceipt.candidateId,
+        activityId: activeReceipt.activityId,
+        message: `Exported ${bundle.filenameBase}.tex`,
+      });
+    }
+  }
+
   const blockedReason =
     problemState === 'loading' || mappingsState === 'loading'
       ? 'Loading frozen objectives and reviewed mappings…'
@@ -2166,7 +2295,7 @@ export default function ResearchMovePanel({
                   </div>
                   {eligibleProblems.length === 0 ? (
                     <Link
-                      href="/spec"
+                      href={withContext('/spec', params)}
                       className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/8 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/15 whitespace-nowrap shrink-0"
                     >
                       <span>Go to Spec</span>
@@ -2198,7 +2327,7 @@ export default function ResearchMovePanel({
                   </div>
                   {eligibleMappings.length === 0 ? (
                     <Link
-                      href="/compatibility"
+                      href={withContext('/compatibility', params)}
                       className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/8 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/15 whitespace-nowrap shrink-0"
                     >
                       <span>Go to Compatibility</span>
@@ -2314,8 +2443,8 @@ export default function ResearchMovePanel({
               {blockedReason ? (
                 <output className="research-move-blocked">
                   {blockedReason}
-                  {problemState === 'loaded' && !selectedSpec ? <Link href="/spec">Open Spec</Link> : null}
-                  {selectedSpec && mappingsState === 'loaded' && !selectedMapping ? <Link href="/compatibility">Open Compatibility</Link> : null}
+                  {problemState === 'loaded' && !selectedSpec ? <Link href={withContext('/spec', params)}>Open Spec</Link> : null}
+                  {selectedSpec && mappingsState === 'loaded' && !selectedMapping ? <Link href={withContext('/compatibility', params)}>Open Compatibility</Link> : null}
                 </output>
               ) : null}
               <button type="submit" disabled={!canCompile}>
@@ -2323,6 +2452,7 @@ export default function ResearchMovePanel({
               </button>
             </form>
             ) : null}
+            {surface !== 'reports' ? (
             <section
               className="research-candidate-history"
               aria-label="Saved AI proposals"
@@ -2387,7 +2517,7 @@ export default function ResearchMovePanel({
                           {proposal.semantics.replaceAll('_', ' ')}
                         </p>
                         <p>ProblemSpec: <code>{proposal.specId}</code></p>
-                        <p>Parents: {proposal.parents.map((parent) => <code key={parent}>{parent} </code>)}</p>
+                        <p className="research-parent-chips">Parents: {proposal.parents.map((parent) => <code key={parent}>{parent}</code>)}</p>
                         <details>
                           <summary>Proposal rationale, assumptions, and source IDs</summary>
                           <p>{proposal.rationale}</p>
@@ -2480,12 +2610,14 @@ export default function ResearchMovePanel({
                 </p>
               ) : null}
             </section>
-            {partialProblems ? (
+            ) : null}
+            {surface !== 'reports' && partialProblems ? (
               <p className="research-move-note">
                 Showing the newest 100 ProblemSpecs. Open Problem Spec history
                 for earlier versions.
               </p>
             ) : null}
+            {surface !== 'proposals' ? (
             <section
               className="research-candidate-history"
               aria-label="Saved candidate history"
@@ -2520,7 +2652,7 @@ export default function ResearchMovePanel({
               ) : candidateHistory.length === 0 ? (
                 <div className="research-history-empty">
                   <output aria-live="polite">No saved candidates yet.</output>
-                  <Link href="/proposals">Create a candidate</Link>
+                  <Link href={withContext('/proposals', params)}>Create a candidate</Link>
                 </div>
               ) : (
                 <ul>
@@ -2727,7 +2859,7 @@ export default function ResearchMovePanel({
                           </div>
                           <div>
                             <dt>Parents</dt>
-                            <dd>
+                            <dd className="research-parent-chips">
                               {item.parents.length
                                 ? item.parents.map((parent) => (
                                     <code key={parent}>{parent}</code>
@@ -2745,7 +2877,7 @@ export default function ResearchMovePanel({
                                       <span>
                                         {entry.name.replaceAll('_', ' ')}
                                       </span>
-                                      <span data-state={entry.status}>
+                                      <span className="research-obligation-status" data-state={entry.status}>
                                         {entry.status.replaceAll('_', ' ')}
                                       </span>
                                     </li>
@@ -2788,19 +2920,25 @@ export default function ResearchMovePanel({
                 </section>
               ) : null}
             </section>
-            {!(surface === 'reports' && candidateHistoryState === 'unavailable' && problemState === 'unavailable') ? (
+            ) : null}
+            {!(surface === 'reports' && candidateHistoryState === 'unavailable') ? (
               <output className="research-move-notice" aria-live="polite">
                 {notice}
               </output>
             ) : null}
-            {surface === 'proposals' && receipt ? (
-              <section className="research-proposal-result" aria-label="Candidate result">
-                <strong>{receipt.check ? `Check: ${receipt.check.outcome}` : 'Not verified'}</strong>
-                <code>{receipt.candidateId}</code>
-                <Link href={`/reports?spec_id=${encodeURIComponent(receipt.specId)}&candidate_id=${encodeURIComponent(receipt.candidateId)}`}>View in Reports</Link>
-              </section>
-            ) : null}
-            {receipt ? (
+            {surface === 'proposals' && receipt ? (() => {
+              const reportParams = new URLSearchParams(params);
+              reportParams.set('spec_id', receipt.specId);
+              reportParams.set('candidate_id', receipt.candidateId);
+              return (
+                <section className="research-proposal-result" aria-label="Candidate result">
+                  <strong>{receipt.check ? `Check: ${receipt.check.outcome}` : 'Not verified'}</strong>
+                  <code>{receipt.candidateId}</code>
+                  <Link href={withContext('/reports', reportParams)}>View in Reports</Link>
+                </section>
+              );
+            })() : null}
+            {surface !== 'proposals' && receipt ? (
               <section
                 className="research-candidate-receipt"
                 aria-label="Compiled candidate receipt"
@@ -2832,7 +2970,7 @@ export default function ResearchMovePanel({
                 {receipt.sourceProposalId ? (
                   <p>Compiled from AI proposal <code>{receipt.sourceProposalId}</code>.</p>
                 ) : null}
-                <p>
+                <p className="research-parent-chips">
                   Parents:{' '}
                   {receipt.parents.map((parentId) => (
                     <code key={parentId}>{parentId}</code>
@@ -2911,7 +3049,7 @@ export default function ResearchMovePanel({
                   {receipt.obligations.map((obligation) => (
                     <li key={obligation.name}>
                       <span>{obligation.name.replaceAll('_', ' ')}</span>
-                      <b>{obligation.status}</b>
+                      <b className="research-obligation-status" data-state={obligation.status}>{obligation.status}</b>
                     </li>
                   ))}
                 </ul>
@@ -3056,16 +3194,20 @@ export default function ResearchMovePanel({
                       : 'No numerical suite or research case has run.'}
                 </p>
                 {receipt.operator === 'mix_positive_feature_maps' ? (
+                  <>
                   <button
                     type="button"
                     className="research-move-secondary"
                     disabled={!canLower}
+                    aria-describedby={!canLower ? 'concatenation-unavailable-hint' : undefined}
                     onClick={() => {
                       void compile(receipt);
                     }}
                   >
                     Add separate concatenation representation
                   </button>
+                  {!canLower ? <p id="concatenation-unavailable-hint" className="research-move-note">Select a positive-feature-map mixture whose frozen spec and reviewed mapping are eligible, then wait for the current request to finish before adding a separate representation.</p> : null}
+                  </>
                 ) : null}
                 <section
                   className="research-replay-report"
@@ -3145,7 +3287,7 @@ export default function ResearchMovePanel({
                         </div>
                       </dl>
                       <section aria-label="Report source references">
-                        <h4>Paper source anchors</h4>
+                        <h2>Paper source anchors</h2>
                         <ul>
                           {reportAttempt.report.sourceRefs.map((source) => {
                             const href = replaySourceHref(source);
@@ -3159,7 +3301,7 @@ export default function ResearchMovePanel({
                         </ul>
                       </section>
                       <section aria-label="Scoped checker outcomes">
-                        <h4>Checker outcomes</h4>
+                        <h2>Checker outcomes</h2>
                         {reportAttempt.report.checks.length ? (
                           <ul>
                             {reportAttempt.report.checks.map((check) => (
@@ -3175,7 +3317,7 @@ export default function ResearchMovePanel({
                         ) : <p>No checker result is recorded for this activity.</p>}
                       </section>
                       <section aria-label="Policy decisions">
-                        <h4>Policy decisions · not mathematical verdicts</h4>
+                        <h2>Policy decisions · not mathematical verdicts</h2>
                         {reportAttempt.report.policyDecisions.length ? (
                           <ul>
                             {reportAttempt.report.policyDecisions.map((decision) => (
@@ -3194,7 +3336,7 @@ export default function ResearchMovePanel({
                       </section>
                       {reportAttempt.report.numericalFixtures.length ? (
                         <section aria-label="Synthetic diagnostic fixtures">
-                          <h4>Synthetic diagnostics · not empirical evidence</h4>
+                          <h2>Synthetic diagnostics · not empirical evidence</h2>
                           <ul>
                             {reportAttempt.report.numericalFixtures.map((fixture) => (
                               <li key={fixture.resultId} data-state="not-run">
@@ -3211,7 +3353,7 @@ export default function ResearchMovePanel({
                       ) : null}
                       {reportAttempt.report.researchCases.length ? (
                         <section aria-label="Registered research cases">
-                          <h4>Registered CPU research cases</h4>
+                          <h2>Registered CPU research cases</h2>
                           <ul>
                             {reportAttempt.report.researchCases.map((researchCase) => (
                               <li key={researchCase.resultId} data-state={researchCase.outcome}>
@@ -3229,7 +3371,7 @@ export default function ResearchMovePanel({
                         </section>
                       ) : null}
                       <section aria-label="Report limitations">
-                        <h4>Limitations</h4>
+                        <h2>Limitations</h2>
                         <ul>{reportAttempt.report.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}</ul>
                       </section>
                       <p className="research-replay-report-hash">
@@ -3237,6 +3379,7 @@ export default function ResearchMovePanel({
                         Bundle SHA-256 <code>{reportAttempt.report.bundleHash}</code>
                       </p>
                       <div className="research-replay-export">
+                      <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         className="research-move-secondary"
@@ -3249,6 +3392,24 @@ export default function ResearchMovePanel({
                             ? 'Download bundle again'
                             : 'Download replay bundle JSON'}
                       </button>
+                      <button
+                        type="button"
+                        className="research-move-secondary"
+                        onClick={() => exportReplayReport('md')}
+                      >
+                        Export .md
+                      </button>
+                      <button
+                        type="button"
+                        className="research-move-secondary"
+                        onClick={() => exportReplayReport('tex')}
+                      >
+                        Export .tex
+                      </button>
+                      </div>
+                      {activeReportExportNotice ? (
+                        <output aria-live="polite">{activeReportExportNotice}</output>
+                      ) : null}
                       {bundleAttempt?.state === 'downloaded' ? (
                         <output aria-live="polite">
                           Bundle downloaded. Verify it with{' '}
