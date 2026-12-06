@@ -1,0 +1,13 @@
+[package]
+name = "fgl-egraph-py"
+version = "0.1.0"
+edition = "2021"
+description = "PyO3 bindings for FormulaGraph Lab bounded E-Graph engine."
+
+[lib]
+name = "fgl_egraph_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+fgl-egraph-core = { path = "../fgl-egraph-core" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }

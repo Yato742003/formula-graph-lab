@@ -20,12 +20,19 @@ Implements a pure-Python bounded E-Graph with:
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
+from typing import Protocol
 
 from app.formula_ast import AstNode
+
+try:
+    import fgl_egraph_rs as _rust_egraph
+except ImportError:  # pragma: no cover - optional pure-Python fallback in dev
+    _rust_egraph = None
 
 MAX_EGRAPH_NODES = 2_000
 MAX_EGRAPH_ITERATIONS = 12
@@ -144,6 +151,9 @@ class EGraph:
         if not node.children:
             return node
         return ENode(node.op, tuple(self.find(c) for c in node.children), node.value)
+
+    def node_is_commutative(self, eid: int) -> bool | None:
+        return self.data(eid).is_commutative
 
     def data(self, eid: int) -> EClassData:
         return self.classes[self.find(eid)].data
@@ -294,7 +304,7 @@ class EGraph:
                 or (r_d.constant == 0 and l_d.is_nonzero)
             )
             return EClassData(
-                is_commutative=_join_commutativity(l_d.is_commutative, r_d.is_commutative),
+                is_commutative=_eval_commutativity(op, (l_d.is_commutative, r_d.is_commutative)),
                 is_nonzero=is_nz,
                 is_positive=is_pos,
                 is_nonnegative=is_nonneg,
@@ -305,14 +315,8 @@ class EGraph:
             is_pos = l_d.is_positive and r_d.is_positive
             is_nonneg = is_pos or (l_d.is_nonnegative and r_d.is_nonnegative)
             is_nz = l_d.is_nonzero and r_d.is_nonzero
-            if l_d.is_commutative is False or r_d.is_commutative is False:
-                comm: bool | None = False
-            elif l_d.is_commutative is True and r_d.is_commutative is True:
-                comm = True
-            else:
-                comm = None
             return EClassData(
-                is_commutative=comm,
+                is_commutative=_eval_commutativity(op, (l_d.is_commutative, r_d.is_commutative)),
                 is_nonzero=is_nz,
                 is_positive=is_pos,
                 is_nonnegative=is_nonneg,
@@ -324,7 +328,7 @@ class EGraph:
             is_nonneg = l_d.is_nonnegative and r_d.is_positive
             is_nz = l_d.is_nonzero and r_d.is_nonzero
             return EClassData(
-                is_commutative=l_d.is_commutative if r_d.is_commutative is True else None,
+                is_commutative=_eval_commutativity(op, (l_d.is_commutative, r_d.is_commutative)),
                 is_nonzero=is_nz,
                 is_positive=is_pos,
                 is_nonnegative=is_nonneg,
@@ -379,8 +383,111 @@ class EGraph:
         return EClassData()
 
 
+SeedFlags = tuple[bool | None, bool, bool, bool, bool]
+IrNode = tuple[str, tuple[int, ...], str | None, SeedFlags | None]
+
+
 class _CapacityReached(Exception):
     pass
+
+
+class _NodeSink(Protocol):
+    def add(self, node: ENode, seed_data: EClassData | None = None) -> int: ...
+
+    def node_is_commutative(self, eid: int) -> bool | None: ...
+
+
+def _eval_commutativity(op: str, child_comms: tuple[bool | None, ...]) -> bool | None:
+    if op in {"num", "const"}:
+        return True
+    if op == "transpose":
+        return False
+    if op in {"neg", "pow", "exp", "sqrt", "log"} and child_comms:
+        return child_comms[0]
+    if op == "add" and len(child_comms) == 2:
+        return _join_commutativity(child_comms[0], child_comms[1])
+    if op == "mul" and len(child_comms) == 2:
+        left, right = child_comms
+        if left is False or right is False:
+            return False
+        if left is True and right is True:
+            return True
+        return None
+    if op == "div" and len(child_comms) == 2:
+        return child_comms[0] if child_comms[1] is True else None
+    return None
+
+
+def _seed_flags(seed: EClassData | None) -> SeedFlags | None:
+    if seed is None:
+        return None
+    flags = (
+        seed.is_commutative,
+        seed.is_nonzero,
+        seed.is_positive,
+        seed.is_nonnegative,
+        seed.is_real,
+    )
+    if flags == (None, False, False, False, False):
+        return None
+    return flags
+
+
+def _merge_seed_flags(left: SeedFlags | None, right: SeedFlags | None) -> SeedFlags | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    is_pos = left[2] or right[2]
+    is_nonneg = left[3] or right[3] or is_pos
+    is_nz = left[1] or right[1] or is_pos
+    is_real = left[4] or right[4] or is_pos or is_nonneg
+    return (
+        _join_commutativity(left[0], right[0]),
+        is_nz,
+        is_pos,
+        is_nonneg,
+        is_real,
+    )
+
+
+class _IRCollector:
+    """Flat topological IR collector shared with the Rust E-Graph backend."""
+
+    def __init__(self, *, max_nodes: int = MAX_EGRAPH_NODES) -> None:
+        self.max_nodes = max_nodes
+        self.nodes: list[IrNode] = []
+        self.comms: list[bool | None] = []
+        self.hashcons: dict[ENode, int] = {}
+
+    def node_is_commutative(self, eid: int) -> bool | None:
+        return self.comms[eid]
+
+    def add(self, node: ENode, seed_data: EClassData | None = None) -> int:
+        existing = self.hashcons.get(node)
+        if existing is not None:
+            if seed_data is not None:
+                op, ch, val, old_seed = self.nodes[existing]
+                merged_seed = _merge_seed_flags(old_seed, _seed_flags(seed_data))
+                if merged_seed != old_seed:
+                    self.nodes[existing] = (op, ch, val, merged_seed)
+                    self.comms[existing] = _join_commutativity(
+                        self.comms[existing], seed_data.is_commutative
+                    )
+            return existing
+
+        if len(self.nodes) >= self.max_nodes:
+            raise _CapacityReached
+
+        idx = len(self.nodes)
+        child_comms = tuple(self.comms[c] for c in node.children)
+        comm = _eval_commutativity(node.op, child_comms)
+        if seed_data is not None:
+            comm = _join_commutativity(comm, seed_data.is_commutative)
+        self.nodes.append((node.op, node.children, node.value, _seed_flags(seed_data)))
+        self.comms.append(comm)
+        self.hashcons[node] = idx
+        return idx
 
 
 def _assumption_data(
@@ -472,13 +579,13 @@ def _index_names(node: AstNode, out: list[str]) -> None:
             _index_names(child, out)
 
 
-def add_ast_to_egraph(
-    eg: EGraph,
+def _lower_ast_to_sink(
+    sink: _NodeSink,
     node: AstNode,
     *,
     symbol_assumptions: Mapping[str, Mapping[str, object]] | None = None,
 ) -> int:
-    """Lower a Formula AST into canonical E-Graph e-classes."""
+    """Single source of truth for lowering Formula AST into E-Graph nodes / flat IR."""
 
     def lower(n: AstNode) -> int:
         if n.kind == "number" and n.value is not None:
@@ -486,14 +593,14 @@ def add_ast_to_egraph(
                 val = Fraction(n.value)
             except (ValueError, ZeroDivisionError) as exc:
                 raise EGraphUnsupported from exc
-            return eg.add(ENode("num", value=_fraction_str(val)))
+            return sink.add(ENode("num", value=_fraction_str(val)))
 
         if n.kind == "symbol" and n.value:
             if n.value == "pi":
-                return eg.add(ENode("const", value="pi"))
+                return sink.add(ENode("const", value="pi"))
             if n.value in {"infty", "infinity", "ellipsis"}:
                 raise EGraphUnsupported
-            return eg.add(
+            return sink.add(
                 ENode("sym", value=n.value),
                 seed_data=_assumption_data(n.value, symbol_assumptions),
             )
@@ -523,18 +630,18 @@ def add_ast_to_egraph(
                 raise EGraphUnsupported
             # Never collapse accented symbols onto their unaccented base symbol.
             accent_key = f"{n.value}({inner_name})"
-            return eg.add(
+            return sink.add(
                 ENode("sym", value=f"__accent_{n.value}__{inner_name}"),
                 seed_data=_assumption_data(accent_key, symbol_assumptions),
             )
 
         if n.kind == "negate" and len(n.children) == 1:
-            return eg.add(ENode("neg", (lower(n.children[0]),)))
+            return sink.add(ENode("neg", (lower(n.children[0]),)))
 
         if n.kind == "add" and n.children:
             acc = lower(n.children[0])
             for ch in n.children[1:]:
-                acc = eg.add(ENode("add", (acc, lower(ch))))
+                acc = sink.add(ENode("add", (acc, lower(ch))))
             return acc
 
         if n.kind == "multiply" and n.children:
@@ -542,17 +649,17 @@ def add_ast_to_egraph(
                 raise EGraphUnsupported
             acc = lower(n.children[0])
             for ch in n.children[1:]:
-                acc = eg.add(ENode("mul", (acc, lower(ch))))
+                acc = sink.add(ENode("mul", (acc, lower(ch))))
             return acc
 
         if n.kind == "divide" and len(n.children) == 2:
-            return eg.add(ENode("div", (lower(n.children[0]), lower(n.children[1]))))
+            return sink.add(ENode("div", (lower(n.children[0]), lower(n.children[1]))))
 
         if n.kind == "power" and len(n.children) == 2:
             base_node, exp_node = n.children
             if n.attribute("operation") == "transpose":
                 if _has_matrix_like_symbol(base_node, symbol_assumptions):
-                    return eg.add(ENode("transpose", (lower(base_node),)))
+                    return sink.add(ENode("transpose", (lower(base_node),)))
                 raise EGraphUnsupported
             tag = _matrix_tag(base_node, exp_node, symbol_assumptions)
             if tag is not None:
@@ -567,11 +674,11 @@ def add_ast_to_egraph(
                 else:
                     bname = _base_matrix_name(inner) or "M"
                     sym_id = f"{bname}__sup_{tag}"
-                return eg.add(
+                return sink.add(
                     ENode("sym", value=sym_id),
                     seed_data=EClassData(is_commutative=False),
                 )
-            return eg.add(ENode("pow", (lower(base_node), lower(exp_node))))
+            return sink.add(ENode("pow", (lower(base_node), lower(exp_node))))
 
         if n.kind == "subscript" and len(n.children) >= 1:
             base = n.children[0]
@@ -587,7 +694,7 @@ def add_ast_to_egraph(
                 bname = _base_matrix_name(base.children[0]) or "M"
                 suffix = f"__sub_{'_'.join(idx_parts)}" if idx_parts else ""
                 sym_id = f"{bname}__sup_{tag}{suffix}"
-                return eg.add(
+                return sink.add(
                     ENode("sym", value=sym_id),
                     seed_data=EClassData(is_commutative=False),
                 )
@@ -602,7 +709,7 @@ def add_ast_to_egraph(
                 and bname in symbol_assumptions
             ):
                 seed = _assumption_data(bname, symbol_assumptions)
-            return eg.add(ENode("sym", value=joined), seed_data=seed)
+            return sink.add(ENode("sym", value=joined), seed_data=seed)
 
         if n.kind == "call" and n.children:
             from app.formula_ast import compound_subscript_name
@@ -631,20 +738,20 @@ def add_ast_to_egraph(
                 and fn_spec.get("category") in {"scalar", "index", "vector", "matrix", "tensor"}
                 and len(n.children) == 2
             ):
-                return eg.add(ENode("mul", (lower(fn), lower(n.children[1]))))
+                return sink.add(ENode("mul", (lower(fn), lower(n.children[1]))))
             op_name = "log" if fname == "ln" else fname
             if op_name in _BUILTIN_CALLS:
                 if op_name == "log" and len(n.children) == 3:
-                    num = eg.add(ENode("log", (lower(n.children[1]),)))
-                    den = eg.add(ENode("log", (lower(n.children[2]),)))
-                    return eg.add(ENode("div", (num, den)))
+                    num = sink.add(ENode("log", (lower(n.children[1]),)))
+                    den = sink.add(ENode("log", (lower(n.children[2]),)))
+                    return sink.add(ENode("div", (num, den)))
                 args = tuple(lower(c) for c in n.children[1:])
                 if op_name == "log" and len(args) != 1:
                     raise EGraphUnsupported
-                return eg.add(ENode(op_name, args))
+                return sink.add(ENode(op_name, args))
             args = tuple(lower(c) for c in n.children[1:])
-            arg_comm = all(eg.data(a).is_commutative is True for a in args) if args else True
-            return eg.add(
+            arg_comm = all(sink.node_is_commutative(a) is True for a in args) if args else True
+            return sink.add(
                 ENode(f"call:{op_name}", args),
                 seed_data=EClassData(is_commutative=bool(arg_comm)),
             )
@@ -652,6 +759,44 @@ def add_ast_to_egraph(
         raise EGraphUnsupported
 
     return lower(node)
+
+
+def add_ast_to_egraph(
+    eg: EGraph,
+    node: AstNode,
+    *,
+    symbol_assumptions: Mapping[str, Mapping[str, object]] | None = None,
+) -> int:
+    """Lower a Formula AST into canonical E-Graph e-classes."""
+    return _lower_ast_to_sink(eg, node, symbol_assumptions=symbol_assumptions)
+
+
+def _lower_ast_to_ir(
+    ast_a: AstNode,
+    ast_b: AstNode,
+    *,
+    symbol_assumptions: Mapping[str, Mapping[str, object]] | None = None,
+    max_nodes: int = MAX_EGRAPH_NODES,
+) -> tuple[list[IrNode], list[int], bool] | None:
+    """Lower a formula pair (or equation pair) to flat topological IR."""
+    collector = _IRCollector(max_nodes=max_nodes)
+    if ast_a.kind == "equals" and ast_b.kind == "equals":
+        if len(ast_a.children) != 2 or len(ast_b.children) != 2:
+            return None
+        roots = [
+            _lower_ast_to_sink(collector, ast_a.children[0], symbol_assumptions=symbol_assumptions),
+            _lower_ast_to_sink(collector, ast_a.children[1], symbol_assumptions=symbol_assumptions),
+            _lower_ast_to_sink(collector, ast_b.children[0], symbol_assumptions=symbol_assumptions),
+            _lower_ast_to_sink(collector, ast_b.children[1], symbol_assumptions=symbol_assumptions),
+        ]
+        return collector.nodes, roots, True
+    if ast_a.kind == "equals" or ast_b.kind == "equals":
+        return None
+    roots = [
+        _lower_ast_to_sink(collector, ast_a, symbol_assumptions=symbol_assumptions),
+        _lower_ast_to_sink(collector, ast_b, symbol_assumptions=symbol_assumptions),
+    ]
+    return collector.nodes, roots, False
 
 
 def _fold_constants(eg: EGraph) -> list[tuple[int, int, str]]:
@@ -1027,7 +1172,16 @@ def _witness(eg: EGraph, iterations: int, rules: list[str]) -> dict[str, object]
     }
 
 
-def egraph_check_equivalence(
+def _resolve_egraph_backend() -> str:
+    raw = os.getenv("FGL_EGRAPH_BACKEND", "auto").strip().lower()
+    if not raw:
+        return "auto"
+    if raw not in {"auto", "rust", "python"}:
+        raise ValueError(f"Unsupported FGL_EGRAPH_BACKEND: {raw!r}")
+    return raw
+
+
+def _egraph_check_equivalence_python(
     ast_a: AstNode,
     ast_b: AstNode,
     *,
@@ -1035,13 +1189,6 @@ def egraph_check_equivalence(
     max_iterations: int = MAX_EGRAPH_ITERATIONS,
     max_nodes: int = MAX_EGRAPH_NODES,
 ) -> dict[str, object] | None:
-    """Attempt sound equivalence proof via congruence-closure equality saturation.
-
-    Returns ``{"outcome": "supported", "witness": ...}`` ONLY when ``ast_a`` and
-    ``ast_b`` converge into the same e-class (or, for equations ``L1=R1`` and ``L2=R2``,
-    their residuals converge after guarded nonzero factor rescaling). Returns ``None``
-    otherwise so SymPy handles remaining cases or fail-closed indeterminacy.
-    """
     eg = EGraph(max_nodes=max_nodes)
     try:
         if ast_a.kind == "equals" and ast_b.kind == "equals":
@@ -1101,3 +1248,56 @@ def egraph_check_equivalence(
         return None
     except (EGraphUnsupported, _CapacityReached):
         return None
+
+
+def egraph_check_equivalence(
+    ast_a: AstNode,
+    ast_b: AstNode,
+    *,
+    symbol_assumptions: Mapping[str, Mapping[str, object]] | None = None,
+    max_iterations: int = MAX_EGRAPH_ITERATIONS,
+    max_nodes: int = MAX_EGRAPH_NODES,
+) -> dict[str, object] | None:
+    """Attempt sound equivalence proof via congruence-closure equality saturation.
+
+    Returns ``{"outcome": "supported", "witness": ...}`` ONLY when ``ast_a`` and
+    ``ast_b`` converge into the same e-class (or, for equations ``L1=R1`` and ``L2=R2``,
+    their residuals converge after guarded nonzero factor rescaling). Returns ``None``
+    otherwise so SymPy handles remaining cases or fail-closed indeterminacy.
+    """
+    backend = _resolve_egraph_backend()
+    if backend == "rust" and _rust_egraph is None:
+        raise RuntimeError(
+            "FGL_EGRAPH_BACKEND=rust requires the compiled fgl_egraph_rs extension."
+        )
+    if max_nodes <= 0 or max_iterations < 0:
+        return None
+    if backend == "python" or _rust_egraph is None:
+        return _egraph_check_equivalence_python(
+            ast_a,
+            ast_b,
+            symbol_assumptions=symbol_assumptions,
+            max_iterations=max_iterations,
+            max_nodes=max_nodes,
+        )
+    bounded_nodes = min(max_nodes, 20_000)
+    bounded_iters = min(max_iterations, 64)
+    try:
+        lowered = _lower_ast_to_ir(
+            ast_a,
+            ast_b,
+            symbol_assumptions=symbol_assumptions,
+            max_nodes=bounded_nodes,
+        )
+    except (EGraphUnsupported, _CapacityReached):
+        return None
+    if lowered is None:
+        return None
+    nodes, roots, is_equation = lowered
+    return _rust_egraph.check_lowered_equivalence(
+        nodes,
+        roots,
+        is_equation,
+        bounded_iters,
+        bounded_nodes,
+    )

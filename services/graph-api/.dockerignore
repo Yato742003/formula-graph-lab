@@ -1,6 +1,17 @@
 *
 !app/
 !app/*.py
+!crates/
+!crates/fgl-egraph-rs/
+!crates/fgl-egraph-rs/Cargo.toml
+!crates/fgl-egraph-rs/Cargo.lock
+!crates/fgl-egraph-rs/fgl-egraph-core/
+!crates/fgl-egraph-rs/fgl-egraph-core/**
+!crates/fgl-egraph-rs/fgl-egraph-py/
+!crates/fgl-egraph-rs/fgl-egraph-py/**
+crates/fgl-egraph-rs/target/
+crates/fgl-egraph-rs/**/target/
+crates/fgl-egraph-rs/**/*.whl
 !pyproject.toml
 !uv.lock
 !Dockerfile

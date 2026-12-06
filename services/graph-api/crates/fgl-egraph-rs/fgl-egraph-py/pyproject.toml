@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.16,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "fgl-egraph-rs"
+version = "0.1.0"
+description = "PyO3 bindings for FormulaGraph Lab bounded E-Graph engine."
+requires-python = ">=3.12,<4"
+
+[tool.maturin]
+bindings = "pyo3"
+module-name = "fgl_egraph_rs"

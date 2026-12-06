@@ -39,6 +39,9 @@ try {
         Invoke-ResearchCheck 'cargo' @(
             'test', '--manifest-path', 'crates/formula-layout-wasm/Cargo.toml', '--quiet'
         )
+        Invoke-ResearchCheck 'cargo' @(
+            'test', '--manifest-path', 'services/graph-api/crates/fgl-egraph-rs/Cargo.toml', '--quiet'
+        )
     }
     if ($IncludeIntegration) {
         # The existing runner creates its own isolated Neo4j Compose project.
