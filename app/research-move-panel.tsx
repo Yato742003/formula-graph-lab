@@ -27,6 +27,7 @@ import {
 } from '@/lib/report-export';
 import {
   useWorkspaceLocation,
+  syncWorkspaceQueryParam,
   withContext,
 } from '@/components/workspace-shell';
 
@@ -1365,7 +1366,7 @@ export default function ResearchMovePanel({
   >(surface === 'reports' ? 'loaded' : 'loading');
   const [partialProblems, setPartialProblems] = useState(false);
   const [specId, setSpecId] = useState('');
-  const [mappingId, setMappingId] = useState('');
+  const [mappingOverride, setMappingOverride] = useState<{ from: string; value: string } | null>(null);
   const [weight, setWeight] = useState('0.5');
   const [receipt, setReceipt] = useState<CandidateReceipt | null>(null);
   const [replayReportAttempt, setReplayReportAttempt] = useState<{
@@ -1445,12 +1446,18 @@ export default function ResearchMovePanel({
       ),
     [mappings],
   );
-  const selectedSpec =
-    eligibleProblems.find((problem) => problem.specId === specId) ??
-    eligibleProblems[0];
-  const selectedMapping =
-    eligibleMappings.find((mapping) => mapping.mappingId === mappingId) ??
-    eligibleMappings[0];
+  const producerEquation = params.get('source_equation_id') ?? params.get('equation_id');
+  const consumerEquation = params.get('target_equation_id');
+  const scopedMappings = eligibleMappings.filter(mapping =>
+    (!producerEquation || mapping.producer.equationId === producerEquation) &&
+    (!consumerEquation || mapping.consumer.equationId === consumerEquation));
+  const requestedMapping = params.get('mapping_id') ?? '';
+  const mappingId =
+    mappingOverride && mappingOverride.from === requestedMapping
+      ? mappingOverride.value
+      : requestedMapping;
+  const selectedSpec = eligibleProblems.find((problem) => problem.specId === specId);
+  const selectedMapping = scopedMappings.find((mapping) => mapping.mappingId === mappingId);
   const reportAttempt =
     receipt &&
     replayReportAttempt?.candidateId === receipt.candidateId &&
@@ -1471,6 +1478,7 @@ export default function ResearchMovePanel({
       : null;
   const parsedWeight = weight.trim() === '' ? Number.NaN : Number(weight);
   const canCompile = Boolean(
+    problemState === 'loaded' && mappingsState === 'loaded' &&
     selectedSpec &&
     selectedMapping &&
     Number.isFinite(parsedWeight) &&
@@ -1517,7 +1525,6 @@ export default function ResearchMovePanel({
           (current) =>
             current ||
             new URLSearchParams(window.location.search).get('spec_id') ||
-            result.items.find((item) => item.allowsMix)?.specId ||
             '',
         );
         setNotice(
@@ -1566,7 +1573,12 @@ export default function ResearchMovePanel({
           if (item) {
             setReceipt(item);
             setSpecId(item.specId);
-            if (item.mappingId) setMappingId(item.mappingId);
+            if (item.mappingId) {
+              setMappingOverride({
+                from: new URLSearchParams(window.location.search).get('mapping_id') ?? '',
+                value: item.mappingId,
+              });
+            }
             pendingCandidateLink.current = false;
           }
         }
@@ -2212,7 +2224,13 @@ export default function ResearchMovePanel({
             ? mappingsPartial
               ? 'No eligible mapping in the first 100 records. Review the partial compatibility list before adding another mapping.'
               : 'Create and review a current compatible mapping with both scoped symbols resolved.'
-            : null;
+            : !scopedMappings.length
+              ? 'No current reviewed mapping matches the selected source equations. Return to Compatibility to map and review those exact ports.'
+              : !selectedSpec
+                ? 'Select the frozen research question for this task. No spec is selected automatically.'
+                : !selectedMapping
+                  ? 'Select the reviewed mapping for this task. No mapping is selected automatically.'
+                  : null;
 
   function toggleComparison(candidate: CandidateReceipt) {
     setComparison((current) => {
@@ -2286,7 +2304,7 @@ export default function ResearchMovePanel({
                       <p className="font-semibold text-foreground m-0">1. Frozen ProblemSpec</p>
                       <p className="text-[11px] text-muted-foreground m-0 truncate">
                         {eligibleProblems.length > 0
-                          ? `${eligibleProblems.length} eligible spec${eligibleProblems.length === 1 ? '' : 's'} ready`
+                          ? `${eligibleProblems.length} eligible spec${eligibleProblems.length === 1 ? '' : 's'} available · choose one`
                           : problemState === 'loading'
                             ? 'Checking saved specs…'
                             : 'Freeze a spec in Step 2 first'}
@@ -2304,12 +2322,12 @@ export default function ResearchMovePanel({
                   ) : null}
                 </div>
                 <div className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs ${
-                  eligibleMappings.length > 0
+                  scopedMappings.length > 0
                     ? 'border-emerald-500/35 bg-emerald-500/5'
                     : 'border-border/70 bg-muted/25'
                 }`}>
                   <div className="flex items-center gap-2 min-w-0">
-                    {eligibleMappings.length > 0 ? (
+                    {scopedMappings.length > 0 ? (
                       <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                     ) : (
                       <CircleDashed size={15} className="text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
@@ -2317,15 +2335,15 @@ export default function ResearchMovePanel({
                     <div className="min-w-0">
                       <p className="font-semibold text-foreground m-0">2. Reviewed Compatibility</p>
                       <p className="text-[11px] text-muted-foreground m-0 truncate">
-                        {eligibleMappings.length > 0
-                          ? `${eligibleMappings.length} current mapping${eligibleMappings.length === 1 ? '' : 's'} ready`
+                        {scopedMappings.length > 0
+                          ? `${scopedMappings.length} current mapping${scopedMappings.length === 1 ? '' : 's'} ready`
                           : mappingsState === 'loading'
                             ? 'Checking mappings…'
                             : 'Review a symbol mapping in Step 3'}
                       </p>
                     </div>
                   </div>
-                  {eligibleMappings.length === 0 ? (
+                  {scopedMappings.length === 0 ? (
                     <Link
                       href={withContext('/compatibility', params)}
                       className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/8 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary/15 whitespace-nowrap shrink-0"
@@ -2352,12 +2370,10 @@ export default function ResearchMovePanel({
                   name="spec_id"
                   aria-label="Frozen research question"
                   value={selectedSpec?.specId ?? ''}
-                  onChange={(event) => setSpecId(event.target.value)}
+                  onChange={(event) => { setSpecId(event.target.value); syncWorkspaceQueryParam('spec_id', event.target.value); }}
                   disabled={!eligibleProblems.length || busy}
                 >
-                  {!eligibleProblems.length ? (
-                    <option value="">No eligible frozen ProblemSpec</option>
-                  ) : null}
+                  <option value="">{eligibleProblems.length ? 'Choose a frozen research question' : 'No eligible frozen ProblemSpec'}</option>
                   {eligibleProblems.map((problem) => (
                     <option key={problem.specId} value={problem.specId}>
                       v{problem.version} · {problem.task.length > 54 ? `${problem.task.slice(0, 54)}…` : problem.task} (#{problem.specId.slice(-6)})
@@ -2372,13 +2388,14 @@ export default function ResearchMovePanel({
                   name="mapping_id"
                   aria-label="Reviewed compatible mapping"
                   value={selectedMapping?.mappingId ?? ''}
-                  onChange={(event) => setMappingId(event.target.value)}
-                  disabled={!eligibleMappings.length || busy}
+                  onChange={(event) => {
+                    setMappingOverride(null);
+                    syncWorkspaceQueryParam('mapping_id', event.target.value);
+                  }}
+                  disabled={!scopedMappings.length || busy}
                 >
-                  {!eligibleMappings.length ? (
-                    <option value="">No current reviewed mapping</option>
-                  ) : null}
-                  {eligibleMappings.map((mapping) => (
+                  <option value="">{scopedMappings.length ? 'Choose a reviewed mapping' : 'No current reviewed mapping for this scope'}</option>
+                  {scopedMappings.map((mapping) => (
                     <option key={mapping.mappingId} value={mapping.mappingId}>
                       {mapping.producer.symbol} ({mapping.producer.domain},{' '}
                       {mapping.producer.shape}) → {mapping.consumer.symbol} (
@@ -2671,7 +2688,7 @@ export default function ResearchMovePanel({
                           setRequestedCandidateId('');
                           setReceipt(item);
                           setSpecId(item.specId);
-                          if (item.mappingId) setMappingId(item.mappingId);
+                          if (item.mappingId) setMappingOverride({ from: requestedMapping, value: item.mappingId });
                           setNotice(
                             'Loaded saved candidate history. No new check, admission decision, or run was started.',
                           );

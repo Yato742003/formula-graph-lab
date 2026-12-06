@@ -302,6 +302,13 @@ function mockApi(
   );
 }
 
+async function selectCompileInputs() {
+  const spec = await screen.findByLabelText('Frozen research question');
+  await waitFor(() => expect(spec instanceof HTMLSelectElement && [...spec.options].some(option => option.value === problemList.items[0].spec_id)).toBe(true));
+  fireEvent.change(spec, { target: { value: problemList.items[0].spec_id } });
+  fireEvent.change(screen.getByLabelText('Reviewed compatible mapping'), { target: { value: mapping.mappingId } });
+}
+
 function compilerReplayReport(
   candidateId: string,
   activityId: string,
@@ -383,6 +390,40 @@ function compilerReplayReport(
   };
 }
 
+it('requires deliberate spec and mapping choices even when unrelated eligible records exist', async () => {
+  mockApi(vi.fn(async () => Response.json(problemList)));
+  render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} surface="proposals" />);
+  await screen.findByText('Frozen ProblemSpecs loaded.');
+  expect(screen.getByLabelText('Frozen research question')).toHaveProperty('value', '');
+  expect(screen.getByLabelText('Reviewed compatible mapping')).toHaveProperty('value', '');
+  expect(screen.getByRole('button', { name: 'Compile hypothesis' })).toHaveProperty('disabled', true);
+  fireEvent.change(screen.getByLabelText('Frozen research question'), { target: { value: problemList.items[0].spec_id } });
+  expect(screen.getByRole('button', { name: 'Compile hypothesis' })).toHaveProperty('disabled', true);
+  fireEvent.change(screen.getByLabelText('Reviewed compatible mapping'), { target: { value: mapping.mappingId } });
+  expect(screen.getByRole('button', { name: 'Compile hypothesis' })).toHaveProperty('disabled', false);
+});
+
+it('does not reuse an unrelated mapping even when its ID is present in the URL', async () => {
+  window.history.replaceState({}, '', `/proposals?spec_id=${problemList.items[0].spec_id}&mapping_id=${mapping.mappingId}&source_equation_id=calibrated-draft&target_equation_id=asym-acceptance`);
+  mockApi(vi.fn(async () => Response.json(problemList)));
+  render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} surface="proposals" />);
+  await screen.findByText('Frozen ProblemSpecs loaded.');
+  expect(screen.getByLabelText('Reviewed compatible mapping')).toHaveProperty('disabled', true);
+  expect(screen.getByLabelText('Reviewed compatible mapping')).toHaveProperty('value', '');
+  expect(screen.getByRole('button', { name: 'Compile hypothesis' })).toHaveProperty('disabled', true);
+  expect(screen.getByText(/No current reviewed mapping matches the selected source equations/)).toBeTruthy();
+});
+
+it('restores explicitly linked eligible spec and exact mapping without replacing them', async () => {
+  window.history.replaceState({}, '', `/proposals?spec_id=${problemList.items[0].spec_id}&mapping_id=${mapping.mappingId}&source_equation_id=eq-a&target_equation_id=eq-b`);
+  mockApi(vi.fn(async () => Response.json(problemList)));
+  render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} surface="proposals" />);
+  await screen.findByText('Frozen ProblemSpecs loaded.');
+  expect(screen.getByLabelText('Frozen research question')).toHaveProperty('value', problemList.items[0].spec_id);
+  expect(screen.getByLabelText('Reviewed compatible mapping')).toHaveProperty('value', mapping.mappingId);
+  expect(screen.getByRole('button', { name: 'Compile hypothesis' })).toHaveProperty('disabled', false);
+});
+
 it('compiles a hypothesis from a frozen spec and reviewed mapping without calling it verified', async () => {
   const requests: string[] = [];
   const fetcher = vi.fn(
@@ -422,6 +463,7 @@ it('compiles a hypothesis from a frozen spec and reviewed mapping without callin
     />,
   );
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   const weightInput = await screen.findByLabelText('Mixture weight lambda');
   fireEvent.change(weightInput, { target: { value: '' } });
   expect(
@@ -634,6 +676,7 @@ it('checks provider readiness before loading equations or requesting consent', a
     />,
   );
   await user.click(screen.getByRole('button', { name: /Create research candidate/i }));
+  await selectCompileInputs();
   await user.click(screen.getByRole('button', { name: 'Draft a research hypothesis with AI' }));
   expect(await screen.findByText(/missing provider configuration/i)).toBeTruthy();
   expect(screen.getByText(/No equation sources were loaded or sent/i)).toBeTruthy();
@@ -665,6 +708,7 @@ it('requires explicit disclosure consent before sending selected equations to AI
   const user = userEvent.setup();
   render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} />);
   await user.click(screen.getByRole('button', { name: /Create research candidate/i }));
+  await selectCompileInputs();
   await user.click(screen.getByRole('button', { name: 'Draft a research hypothesis with AI' }));
   expect(screen.getByText(/no calibrated confidence score/i)).toBeTruthy();
   const costDisclosure = await screen.findByText(/per-generation ceiling/i);
@@ -718,6 +762,7 @@ it('reuses the pending AI request key after an uncertain response and reload', a
   const props = { mappings: [mapping], mappingsState: 'loaded' as const, mappingsPartial: false };
   const fillAndSend = async (researchQuestion = 'Test a convex mixture') => {
     await user.click(screen.getByRole('button', { name: /Create research candidate/i }));
+  await selectCompileInputs();
     await user.click(screen.getByRole('button', { name: 'Draft a research hypothesis with AI' }));
     await screen.findByText('1706.03762 v7 · S1.E1');
     await user.click(screen.getByLabelText(/1706\.03762 v7/i));
@@ -935,6 +980,7 @@ it('runs search without holdout and requires explicit human scope review', async
   );
 
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(
     await screen.findByRole('button', { name: 'Compile hypothesis' }),
   );
@@ -993,6 +1039,7 @@ it('allows a legacy receipt to be replaced by scoped search without authorizing 
   const user = userEvent.setup();
   render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} />);
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(await screen.findByRole('button', { name: 'Compile hypothesis' }));
   await user.click(screen.getByRole('button', { name: 'Run frozen CPU search' }));
   expect(await screen.findByText(/Historical receipt · replay only/)).toBeTruthy();
@@ -1043,6 +1090,7 @@ it('keeps research-case failure distinct and reuses the idempotency key on retry
     />,
   );
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(
     await screen.findByRole('button', { name: 'Compile hypothesis' }),
   );
@@ -1107,6 +1155,7 @@ it('records concatenation lowering as a separate activity linked to the parent',
     />,
   );
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(screen.getByRole('button', { name: 'Compile hypothesis' }));
   await user.click(
     await screen.findByRole('button', {
@@ -1187,7 +1236,7 @@ it('excludes unreviewed compatible and reviewed unknown mappings from compilatio
   const mappingSelect = screen.getByLabelText('Reviewed compatible mapping');
   expect(mappingSelect).toHaveProperty('disabled', true);
   expect(mappingSelect).toHaveProperty('value', '');
-  expect(screen.getByRole('option', { name: 'No current reviewed mapping' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'No current reviewed mapping for this scope' })).toBeTruthy();
   expect(
     screen
       .getByRole('button', { name: 'Compile hypothesis' })
@@ -1654,6 +1703,7 @@ it('accepts research-case-result.v3 receipts from ExecutionProfile-pinned worker
   const user = userEvent.setup();
   render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} />);
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(await screen.findByRole('button', { name: 'Compile hypothesis' }));
   await user.click(screen.getByRole('button', { name: 'Run frozen CPU search' }));
   expect(await screen.findByText('Outcome')).toBeTruthy();
@@ -1672,6 +1722,7 @@ it('explains why a separate concatenation representation is unavailable after el
   const user = userEvent.setup();
   const view = render(<ResearchMovePanel mappings={[mapping]} mappingsState="loaded" mappingsPartial={false} />);
   await user.click(screen.getByText('Create research candidate'));
+  await selectCompileInputs();
   await user.click(screen.getByRole('button', { name: 'Compile hypothesis' }));
   await screen.findByRole('button', { name: 'Add separate concatenation representation' });
   view.rerender(<ResearchMovePanel mappings={[]} mappingsState="loaded" mappingsPartial={false} />);

@@ -573,6 +573,10 @@ describe('F1 & F2 — Workbench Modes, Import, Search, 2D/3D, Spec, Compatibilit
     expect(screen.queryByLabelText('Evolution campaign')).toBeNull();
 
     await waitFor(() => {
+      expect(within(screen.getByLabelText('Reviewed compatible mapping')).getAllByRole('option').length).toBeGreaterThan(1);
+    });
+    fireEvent.change(screen.getByLabelText('Reviewed compatible mapping'), { target: { value: 'map_compat_1' } });
+    await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Compile hypothesis' }) as HTMLButtonElement).disabled).toBe(false);
     });
     fireEvent.click(screen.getByRole('button', { name: 'Compile hypothesis' }));

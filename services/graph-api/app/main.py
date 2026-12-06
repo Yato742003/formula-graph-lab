@@ -2881,6 +2881,8 @@ async def list_research_sources(
     offset: Annotated[int, Query(ge=0)] = 0,
     kind: Literal["equation", "paper", "section"] = "equation",
     source_id: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    paper_id: Annotated[str | None, Query(min_length=1, max_length=200, pattern=r".*\S.*")] = None,
+    paper_version: Annotated[int | None, Query(ge=1, le=999999)] = None,
     r_store: Annotated[Neo4jResearchStore, Depends(get_research_store)] = None,
 ):
     _, workspace_id = auth_ctx
@@ -2891,7 +2893,11 @@ async def list_research_sources(
             offset=offset,
             kind=kind,
             source_id=source_id,
+            paper_id=paper_id,
+            paper_version=paper_version,
         )
+    except ResearchValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ResearchStoreError, Neo4jError, ServiceUnavailable, OSError) as exc:
         raise HTTPException(status_code=503, detail="Research sources are unavailable.") from exc
     return JSONResponse(content=result, headers={"Cache-Control": "no-store"})

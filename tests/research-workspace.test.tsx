@@ -244,9 +244,68 @@ function requestUrl(input: RequestInfo | URL): string {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.history.replaceState({}, '', '/');
+  sessionStorage.clear();
 });
 
 describe('ResearchWorkspace import interaction', () => {
+  it('restores an exact paper/version/equation deep link and carries it to Port Check', async () => {
+    const equationId = '44444444-4444-4444-8444-444444444444';
+    window.history.replaceState({}, '', `/graph?mode=campaign&paper_id=2402.08954&paper_version=1&equation_id=${equationId}`);
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => requestUrl(input).startsWith('/api/graph')
+      ? jsonResponse(completedGraph) : jsonResponse({ items: [], total: 0, indexed_papers: [] }));
+    vi.stubGlobal('fetch', fetcher);
+    render(<ResearchWorkspace stage="graph" user={{ displayName: 'Researcher', email: 'researcher@example.com' }} />);
+    await screen.findByText('Exact evidence snapshot');
+    expect(fetcher.mock.calls.some(([input]) => requestUrl(input) === '/api/graph?paper_id=2402.08954&version=1')).toBe(true);
+    const href = screen.getByRole('link', { name: 'Port Check' }).getAttribute('href')!;
+    const url = new URL(href, window.location.origin);
+    expect(url.searchParams.get('equation_id')).toBe(equationId);
+    expect(url.searchParams.get('paper_id')).toBe('2402.08954');
+    expect(url.searchParams.get('paper_version')).toBe('1');
+    expect(within(screen.getByRole('complementary', { name: 'Formula inspector' })).getByText('Equation 2')).toBeTruthy();
+  });
+
+  it('clears stale compatibility equation params and omits null paper_version when selecting a graph node', async () => {
+    const nullVersionGraph = {
+      ...completedGraph,
+      paper: { ...completedGraph.paper, version: null },
+      nodes: completedGraph.nodes.map((node) => ({ ...node, version: null })),
+    };
+    window.history.replaceState(
+      {},
+      '',
+      '/graph?mode=campaign&paper_id=2402.08954&source_equation_id=stale-src&target_equation_id=stale-tgt',
+    );
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      requestUrl(input).startsWith('/api/graph')
+        ? jsonResponse(nullVersionGraph)
+        : jsonResponse({ items: [], total: 0, indexed_papers: [] })));
+    render(<ResearchWorkspace stage="graph" user={{ displayName: 'Researcher', email: 'researcher@example.com' }} />);
+    await screen.findByText('Exact evidence snapshot');
+    await userEvent.setup().click(screen.getByRole('button', { name: /Equation 2/i }));
+    const href = screen.getByRole('link', { name: 'Port Check' }).getAttribute('href')!;
+    const url = new URL(href, window.location.origin);
+    expect(url.searchParams.get('equation_id')).toBe('44444444-4444-4444-8444-444444444444');
+    expect(url.searchParams.get('paper_version')).toBeNull();
+    expect(url.searchParams.get('source_equation_id')).toBeNull();
+    expect(url.searchParams.get('target_equation_id')).toBeNull();
+  });
+
+  it('reveals and focuses the mobile inspector when expanding it from the toolbar', async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: (query: string) => ({ matches: query.includes('768'), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(emptyGraph)));
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      render(<ResearchWorkspace stage="compatibility" user={{ displayName: 'Researcher', email: 'r@test' }} />);
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Expand inspector' }));
+      const inspector = screen.getByRole('complementary', { name: 'Formula inspector' });
+      await waitFor(() => expect(document.activeElement).toBe(inspector));
+      expect(scroll).toHaveBeenCalled();
+    } finally { Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia }); }
+  });
   it('keeps the compatibility empty state hidden while records are loading', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrl(input);

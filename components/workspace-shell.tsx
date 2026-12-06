@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -88,19 +88,26 @@ const DEFAULT_QUICK_FLOW_STEPS: readonly QuickFlowStep[] = [
   { step: '04', label: '4. Export Report', hint: 'Download a Markdown (.md) or LaTeX (.tex) report' },
 ];
 
-export function syncWorkspaceQueryParam(
-  key: 'paper_id' | 'spec_id' | 'candidate_id' | 'mode',
-  value: string | null,
-) {
+const WORKSPACE_CONTEXT_KEYS = ['paper_id', 'paper_version', 'equation_id',
+  'source_equation_id', 'target_equation_id', 'mapping_id', 'spec_id', 'candidate_id', 'mode'] as const;
+type WorkspaceContextKey = typeof WORKSPACE_CONTEXT_KEYS[number];
+
+export function syncWorkspaceContext(values: Partial<Record<WorkspaceContextKey, string | null>>) {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
-  if (value && value.trim()) url.searchParams.set(key, value.trim());
-  else url.searchParams.delete(key);
+  for (const [key, value] of Object.entries(values)) {
+    if (value && value.trim()) url.searchParams.set(key, value.trim());
+    else url.searchParams.delete(key);
+  }
   const next = `${url.pathname}${url.search}${url.hash}`;
   if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
     window.history.replaceState(window.history.state, '', next);
     window.dispatchEvent(new Event(WORKSPACE_LOCATION_EVENT));
   }
+}
+
+export function syncWorkspaceQueryParam(key: WorkspaceContextKey, value: string | null) {
+  syncWorkspaceContext({ [key]: value });
 }
 
 export function withContext(href: string, params: URLSearchParams) {
@@ -109,7 +116,7 @@ export function withContext(href: string, params: URLSearchParams) {
   const path = queryIndex === -1 ? rawPath : rawPath.slice(0, queryIndex);
   const existingQuery = queryIndex === -1 ? '' : rawPath.slice(queryIndex + 1);
   const query = new URLSearchParams(existingQuery);
-  for (const key of ['paper_id', 'spec_id', 'candidate_id', 'mode'] as const) {
+  for (const key of WORKSPACE_CONTEXT_KEYS) {
     if (query.has(key)) continue;
     const value = params.get(key);
     if (!value) continue;
@@ -403,7 +410,9 @@ export function WorkbenchLeftSpine({
   const helpHref = withContext('/help', params);
   const opsHref = withContext('/ops', params);
   const paperParam = params.get('paper_id');
-  const paperContext = activePaperLabel ?? (paperParam ? `arXiv:${paperParam}` : 'None pinned');
+  const paperContext = activePaperLabel ?? (paperParam
+    ? `${paperParam.startsWith('tex_') ? 'local .tex · ' : 'arXiv:'}${paperParam}${params.get('paper_version') ? ` · v${params.get('paper_version')}` : ''}`
+    : 'None pinned');
   const specParam = params.get('spec_id');
   const specContext = activeSpecLabel ?? (specParam ? `${specParam.slice(0, 14)}…` : 'Unfrozen draft');
   const resolvedQuickSteps = quickFlowSteps ?? DEFAULT_QUICK_FLOW_STEPS;
@@ -613,7 +622,30 @@ export function WorkspaceShell({
     },
     [isMobileViewport],
   );
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [rightCollapsedOverride, setRightCollapsedOverride] = useState<boolean | null>(null);
+  const rightCollapsed = rightCollapsedOverride ?? isMobileViewport;
+  const setRightCollapsed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setRightCollapsedOverride((prev) => {
+        const current = prev ?? isMobileViewport;
+        return typeof next === 'function' ? next(current) : next;
+      });
+    },
+    [isMobileViewport],
+  );
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  const revealInspector = useRef(false);
+  const toggleInspector = useCallback(() => {
+    revealInspector.current = rightCollapsed;
+    setRightCollapsed(!rightCollapsed);
+  }, [rightCollapsed, setRightCollapsed]);
+  useEffect(() => {
+    if (!rightCollapsed && revealInspector.current) {
+      revealInspector.current = false;
+      inspectorRef.current?.scrollIntoView?.({ block: 'start' });
+      inspectorRef.current?.focus({ preventScroll: true });
+    }
+  }, [rightCollapsed]);
   useWorkbenchStageShortcuts(params);
 
   useEffect(() => {
@@ -634,12 +666,12 @@ export function WorkspaceShell({
         setLeftCollapsed((v) => !v);
       } else if (event.key === ']' && inspector) {
         event.preventDefault();
-        setRightCollapsed((v) => !v);
+        toggleInspector();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspector, setLeftCollapsed]);
+  }, [inspector, setLeftCollapsed, toggleInspector]);
 
   const activeStage = RESEARCH_STAGES.find((s) => s.href === pathname);
   const breadcrumbLabel =
@@ -655,6 +687,13 @@ export function WorkspaceShell({
   return (
     <div
       data-workbench-mode="campaign"
+      data-inspector-override={
+        rightCollapsedOverride === null
+          ? 'auto'
+          : rightCollapsedOverride
+            ? 'closed'
+            : 'open'
+      }
       className={`wb-shell standalone-stage-page${leftCollapsed ? ' is-left-collapsed' : ''}${
         !inspector || rightCollapsed ? ' is-right-collapsed' : ''
       } ${className}`.trim()}
@@ -695,7 +734,9 @@ export function WorkspaceShell({
               <button
                 type="button"
                 className="wb-inspector-toggle"
-                onClick={() => setRightCollapsed((v) => !v)}
+                onClick={toggleInspector}
+                aria-expanded={!rightCollapsed}
+                aria-controls="stage-inspector"
                 title={rightCollapsed ? 'Open inspector (])' : 'Hide inspector (])'}
                 aria-label={rightCollapsed ? 'Expand inspector' : 'Collapse inspector'}
               >
@@ -715,6 +756,9 @@ export function WorkspaceShell({
 
       {inspector ? (
         <aside
+          id="stage-inspector"
+          ref={inspectorRef}
+          tabIndex={-1}
           className={`wb-inspector${rightCollapsed ? ' is-collapsed' : ''}`}
           aria-label="Stage inspector"
         >

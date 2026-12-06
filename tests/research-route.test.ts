@@ -179,7 +179,7 @@ it('forwards metadata observations but rejects browser claims of imported HTML',
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
-it('forwards a scoped source lookup without accepting workspace spoofing', async () => {
+it.each(['source_id=source-1', 'paper_id=2611.33111&paper_version=1&limit=100&offset=0'])('forwards a scoped source lookup %s without accepting workspace spoofing', async query => {
   mocks.user.mockResolvedValue({ userId: 'user-1' });
   mocks.owned.mockResolvedValue(true);
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -188,13 +188,13 @@ it('forwards a scoped source lookup without accepting workspace spoofing', async
   vi.stubGlobal('fetch', fetcher);
   const slug = context(['lineage', 'sources']);
   const request = new Request(
-    'https://app.test/api/research/lineage/sources?source_id=source-1',
+    `https://app.test/api/research/lineage/sources?${query}`,
   );
   expect((await GET(request, slug)).status).toBe(200);
   expect(
     (fetcher.mock.calls[0][0] as URL).pathname +
       (fetcher.mock.calls[0][0] as URL).search,
-  ).toBe('/v1/research/lineage/sources?source_id=source-1');
+  ).toBe(`/v1/research/lineage/sources?${query}`);
   expect(
     (await GET(new Request(`${request.url}&workspace_id=foreign`), slug))
       .status,

@@ -1,14 +1,84 @@
 // @vitest-environment jsdom
 import './setup';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ResearchCreatePanel from '../app/research-create-panel';
 
+const urlOf = (input: RequestInfo | URL) => typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
 const sources = ['a', 'b'].map(id => ({ id: `eq-${id}`, paper_id: `paper-${id}`, version: 1,
   latex: 'x=1', anchor: 'S1.E1', source_hash: id.repeat(64), symbols: ['x'] }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); });
 
 describe('source-backed record creation', () => {
+  it('blocks an equation with no stored symbols and explains the recovery path before Save', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      items: [{ ...sources[0], symbols: [] }, sources[1]], has_more: false,
+    })));
+    render(<ResearchCreatePanel defaultMode="compatibility" defaultOpen onCreated={vi.fn()} />);
+    await screen.findByText('Source equations loaded.');
+    fireEvent.change(screen.getByLabelText('Source / producer equation'), { target: { value: 'eq-a' } });
+    fireEvent.change(screen.getByLabelText('Target / consumer equation'), { target: { value: 'eq-b' } });
+    expect(await screen.findByText(/No stored symbols.*producer/i)).toBeTruthy();
+    expect(screen.getByText(/Do not substitute a different symbol/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save research record' })).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Producer symbol')).toHaveProperty('disabled', true);
+  });
+
+  it('keeps loaded equations when restoring a stale URL equation_id returns non-OK', async () => {
+    window.history.replaceState({}, '', '/compatibility?paper_id=paper-a&paper_version=1&equation_id=stale-eq');
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(urlOf(input), 'http://localhost');
+      if (url.searchParams.get('source_id') === 'stale-eq') return new Response('{}', { status: 404 });
+      return Response.json({ items: [sources[0]], has_more: false });
+    }));
+    render(<ResearchCreatePanel defaultMode="compatibility" defaultOpen onCreated={vi.fn()} />);
+    await screen.findByText('Source equations loaded.');
+    expect(within(screen.getByLabelText('Source / producer equation')).getAllByRole('option')).toHaveLength(2);
+  });
+
+  it('restores a workspace-scoped unsaved draft after unmount without saving or reviewing it', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ items: sources, has_more: false }));
+    vi.stubGlobal('fetch', fetcher);
+    const props = { draftScope: 'researcher-a', defaultMode: 'compatibility' as const, onCreated: vi.fn() };
+    const first = render(<ResearchCreatePanel {...props} defaultOpen />);
+    await screen.findByText('Source equations loaded.');
+    fireEvent.change(screen.getByLabelText('Source / producer equation'), { target: { value: 'eq-a' } });
+    fireEvent.change(screen.getByLabelText('Target / consumer equation'), { target: { value: 'eq-b' } });
+    fireEvent.change(screen.getByLabelText('Producer symbol'), { target: { value: 'x' } });
+    first.unmount();
+    render(<ResearchCreatePanel {...props} />);
+    await screen.findByText('Source equations loaded.');
+    await waitFor(() => expect(screen.getByLabelText('Source / producer equation')).toHaveProperty('value', 'eq-a'));
+    expect(screen.getByLabelText('Target / consumer equation')).toHaveProperty('value', 'eq-b');
+    expect(screen.getByLabelText('Producer symbol')).toHaveProperty('value', 'x');
+    expect(screen.getByText('Hide form').closest('details')).toHaveProperty('open', true);
+    expect(fetcher.mock.calls.every(call => !(call[1] as RequestInit | undefined)?.method)).toBe(true);
+    cleanup();
+    window.history.replaceState({}, '', '/');
+    render(<ResearchCreatePanel {...props} draftScope="another-researcher" defaultOpen />);
+    await screen.findByText('Source equations loaded.');
+    expect(screen.getByLabelText('Source / producer equation')).toHaveProperty('value', '');
+  });
+
+  it('loads the pinned paper directly and lets the consumer choose another paper without global pagination', async () => {
+    window.history.replaceState({}, '', '/compatibility?paper_id=paper-a&paper_version=1&equation_id=eq-a');
+    const paperSources = sources.map(s => ({ ...s, id: `version-${s.paper_id}`, kind: 'paper', text: `Title ${s.paper_id}`, latex: '', symbols: [] }));
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(urlOf(input), 'http://localhost');
+      const paper = url.searchParams.get('paper_id');
+      return Response.json({ items: url.searchParams.get('kind') === 'paper' ? paperSources :
+        paper ? sources.filter(s => s.paper_id === paper) : sources, has_more: false });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    render(<ResearchCreatePanel defaultMode="compatibility" defaultOpen onCreated={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText('Source / producer equation')).toHaveProperty('value', 'eq-a'));
+    expect(fetcher.mock.calls.some(([input]) => urlOf(input).includes('paper_id=paper-a'))).toBe(true);
+    fireEvent.change(screen.getByLabelText('Consumer paper'), { target: { value: 'paper-bv1' } });
+    await waitFor(() => expect(within(screen.getByLabelText('Target / consumer equation')).getAllByRole('option')).toHaveLength(2));
+    expect(fetcher.mock.calls.some(([input]) => urlOf(input).includes('paper_id=paper-b'))).toBe(true);
+    expect(within(screen.getByLabelText('Consumer paper')).getByRole('option', { name: /Title paper-b/ })).toBeTruthy();
+  });
   it.each(['vector', 'function'])('sends an append-only reviewed %s feature map without changing its category', async category => {
     const equationId = '11111111-1111-4111-8111-111111111111';
     const requests: RequestInit[] = [];

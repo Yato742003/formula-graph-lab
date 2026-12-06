@@ -801,12 +801,15 @@ it('preserves paper_id, spec_id, candidate_id, and mode across cross-stage links
       />,
     );
   });
+  fireEvent.change(screen.getByLabelText('Reviewed compatible mapping'), {
+    target: { value: compatibleMapping.mappingId },
+  });
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Compile hypothesis' }));
   });
   const reportsLink = await screen.findByRole('link', { name: 'View in Reports' });
   expect(reportsLink.getAttribute('href')).toBe(
-    `/reports?paper_id=${paperId}&spec_id=${specId}&candidate_id=${compiledCandidateId}&mode=campaign`,
+    `/reports?paper_id=${paperId}&mapping_id=${compatibleMapping.mappingId}&spec_id=${specId}&candidate_id=${compiledCandidateId}&mode=campaign`,
   );
 });
 

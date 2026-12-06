@@ -162,4 +162,52 @@ describe('workspace stage navigation', () => {
       });
     }
   });
+
+  it('collapses mobile stage inspector by default and reveals/focuses #stage-inspector on expand', () => {
+    window.history.pushState({}, '', '/proposals');
+    const originalMatchMedia = window.matchMedia;
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 768px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+    try {
+      const { container } = render(
+        <WorkspaceShell
+          user={{ displayName: 'Ada Lovelace', email: 'ada@sites.test' }}
+          inspectorTitle="Proposal inspector"
+          inspector={<p>Scoped inspector guarantees</p>}
+        >
+          <div>Stage canvas body</div>
+        </WorkspaceShell>,
+      );
+      const shell = container.querySelector('.wb-shell');
+      expect(shell?.getAttribute('data-inspector-override')).toBe('auto');
+      expect(shell?.classList.contains('is-right-collapsed')).toBe(true);
+
+      const toggle = screen.getByRole('button', { name: 'Expand inspector' });
+      expect(toggle.getAttribute('aria-controls')).toBe('stage-inspector');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(toggle);
+
+      expect(shell?.getAttribute('data-inspector-override')).toBe('open');
+      expect(shell?.classList.contains('is-right-collapsed')).toBe(false);
+      const inspector = container.querySelector('#stage-inspector');
+      expect(inspector).toBeTruthy();
+      expect(document.activeElement).toBe(inspector);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' });
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia });
+    }
+  });
 });

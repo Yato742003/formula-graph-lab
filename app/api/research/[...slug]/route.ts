@@ -118,7 +118,7 @@ async function forward(request: Request, { params }: Context) {
   const queryKeys = identifier === 'traverse' && collection === 'lineage'
     ? ['endpoint_kind', 'endpoint_id', 'endpoint_version', 'direction', 'relation_type', 'max_depth', 'max_nodes']
     : isReplayBundle ? ['bundle_hash']
-    : identifier === 'sources' && collection === 'lineage' ? ['limit', 'offset', 'kind', 'source_id']
+    : identifier === 'sources' && collection === 'lineage' ? ['limit', 'offset', 'kind', 'source_id', 'paper_id', 'paper_version']
     : identifier === 'compare' && collection === 'problems' ? ['left_spec_id', 'right_spec_id']
     : identifier === 'readiness' && collection === 'problems' ? ['spec_id']
     : slug.length === 1 ? ['limit', 'offset', ...(collection === 'lineage' ? ['relation_type'] : [])] : [];

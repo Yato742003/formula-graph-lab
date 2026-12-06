@@ -1026,6 +1026,8 @@ class Neo4jResearchStore:
         offset: int = 0,
         kind: str = "equation",
         source_id: str | None = None,
+        paper_id: str | None = None,
+        paper_version: int | None = None,
     ) -> dict[str, Any]:
         if self.driver is None:
             raise ResearchStoreError("Research sources require configured evidence storage.")
@@ -1035,14 +1037,22 @@ class Neo4jResearchStore:
             raise ResearchValidationError("Unknown research source kind.")
         if source_id is not None and (not source_id or len(source_id) > 200):
             raise ResearchValidationError("Invalid research source ID.")
+        if paper_id is not None and (not paper_id.strip() or len(paper_id) > 200):
+            raise ResearchValidationError("Invalid research paper ID.")
+        if paper_version is not None and (
+            type(paper_version) is not int or not (1 <= paper_version <= 999999)
+        ):
+            raise ResearchValidationError("Invalid research paper version.")
         group = workspace_group_id(workspace_id)
         async with self.driver.session(database=self.database) as session:
             result = await session.run(
                 """
                 MATCH (e:Evidence {group_id: $group})
-                WHERE ($source_id IS NOT NULL AND e.uuid = $source_id
+                WHERE (($source_id IS NOT NULL AND e.uuid = $source_id
                        AND e.kind IN ['Section', 'Equation'])
-                   OR ($source_id IS NULL AND e.kind = $evidence_kind)
+                   OR ($source_id IS NULL AND e.kind = $evidence_kind))
+                  AND ($paper_id IS NULL OR e.paper_id = $paper_id)
+                  AND ($paper_version IS NULL OR e.paper_version = $paper_version)
                 WITH e ORDER BY e.uuid SKIP $offset LIMIT $limit
                 OPTIONAL MATCH (e)-[:EVIDENCE_RELATION {group_id: $group}]->
                                (s:Evidence {group_id: $group, kind: 'Symbol'})
@@ -1059,6 +1069,8 @@ class Neo4jResearchStore:
                     "section": "Section",
                 }[kind],
                 source_id=source_id,
+                paper_id=paper_id,
+                paper_version=paper_version,
                 offset=offset,
                 limit=limit + 1,
             )
@@ -1093,7 +1105,7 @@ class Neo4jResearchStore:
                         "paper_id": row["paper_id"],
                         "version": row["version"],
                         "latex": payload.get("latex", ""),
-                        "text": payload.get("text", ""),
+                        "text": payload.get("text") or payload.get("title") or "",
                         "anchor": anchor,
                         "source_span_id": (
                             make_source_span_id(str(row["uuid"]), anchor)

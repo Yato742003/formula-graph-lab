@@ -3,6 +3,9 @@
 import { ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { parseCompatibilityView, parseLineageView } from '@/lib/research-view';
+import { syncWorkspaceContext } from '@/components/workspace-shell';
+import { renderFormulaHtml } from '@/lib/graph-formula-render';
+import Link from 'next/link';
 
 type Source = { id: string; kind: 'equation' | 'paper' | 'section'; paper_id: string; version: number; latex: string;
   text: string;
@@ -32,26 +35,92 @@ const metadataLabels = {
   version_published_at: 'Version publication date', venue_published_at: 'Venue publication date',
 };
 
+function paperKey(source: Source) { return `${source.paper_id}v${source.version}`; }
+
+function useEquationSources(paper: string, page: number, refresh: number, selectedId: string, ready: boolean) {
+  const requestKey = `${paper}|${page}|${refresh}`;
+  const [state, setState] = useState<{ key: string; items: Source[]; hasMore: boolean; notice: string }>({
+    key: '',
+    items: [],
+    hasMore: false,
+    notice: 'Loading source equations…',
+  });
+  const selected = useRef(selectedId);
+  useEffect(() => { selected.current = selectedId; }, [selectedId]);
+  useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const query = new URLSearchParams({ limit: '100', offset: String(page * 100) });
+        const match = paper.match(/^(.+)v(\d+)$/);
+        if (match) { query.set('paper_id', match[1]); query.set('paper_version', match[2]); }
+        const response = await fetch(`/api/research/lineage/sources?${query}`, { signal: controller.signal });
+        if (!response.ok) throw new Error('Source list unavailable');
+        const result = sourceList(await response.json());
+        const restoredId = selected.current;
+        if (page === 0 && restoredId && restoredId.length <= 200 && !result.items.some(item => item.id === restoredId)) {
+          try {
+            const lookup = new URLSearchParams(query);
+            lookup.set('source_id', restoredId);
+            const restored = await fetch(`/api/research/lineage/sources?${lookup}`, { signal: controller.signal });
+            if (restored.ok) {
+              result.items.push(...sourceList(await restored.json()).items.filter(item => item.id === restoredId));
+            }
+          } catch {
+            if (controller.signal.aborted) return;
+          }
+        }
+        if (controller.signal.aborted) return;
+        setState(previous => ({
+          key: requestKey,
+          items: [...new Map([...(page ? previous.items : []), ...result.items].map(item => [item.id, item])).values()],
+          hasMore: result.hasMore,
+          notice: result.items.length ? 'Source equations loaded.' : 'No equations in this scope. Choose another paper or import a source.',
+        }));
+      } catch {
+        if (!controller.signal.aborted) {
+          setState({
+            key: requestKey,
+            items: [],
+            hasMore: false,
+            notice: 'Source list unavailable. Refresh to retry; saved selections are retained.',
+          });
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [paper, page, refresh, ready, requestKey]);
+  return {
+    items: state.items,
+    hasMore: state.hasMore,
+    notice: state.key === requestKey ? state.notice : 'Loading source equations…',
+  };
+}
+
 export default function ResearchCreatePanel({
   onCreated,
   defaultMode = 'lineage',
   defaultOpen = false,
   id,
+  draftScope,
 }: {
   onCreated: () => void;
   defaultMode?: 'lineage' | 'compatibility' | 'contract' | 'metadata';
   defaultOpen?: boolean;
   id?: string;
+  draftScope?: string;
 }) {
   const [mode, setMode] = useState<string>(defaultMode);
-  const [sources, setSources] = useState<Source[]>([]);
   const [papers, setPapers] = useState<Source[]>([]);
   const [sections, setSections] = useState<Source[]>([]);
   const [page, setPage] = useState(0), [refresh, setRefresh] = useState(0);
   const [paperPage, setPaperPage] = useState(0), [paperHasMore, setPaperHasMore] = useState(false);
   const [sectionPage, setSectionPage] = useState(0), [sectionHasMore, setSectionHasMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [sourceNotice, setSourceNotice] = useState('Loading source equations…');
+  const [sourcePaper, setSourcePaper] = useState(''), [targetPaper, setTargetPaper] = useState('');
+  const [targetPage, setTargetPage] = useState(0);
+  const [draftReady, setDraftReady] = useState(false), [isOpen, setIsOpen] = useState(defaultOpen);
+  const draftKey = useRef<string | null>(null);
   const [ends, setEnds] = useState({ source: '', target: '', producer: '', consumer: '', evidence: '' });
   const [relation, setRelation] = useState('mathematical_derivation');
   const [rationale, setRationale] = useState('');
@@ -62,26 +131,58 @@ export default function ResearchCreatePanel({
     Object.fromEntries(Object.keys(metadataLabels).map(key => [key, ''])),
   );
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
+  const [listNotice, setListNotice] = useState('');
   const flight = useRef(false), retries = useRef(new Map<string, { body: string; key: string }>());
-  const paperRelation = mode === 'lineage' && ['citation', 'revision'].includes(relation);
-  const endpoints = paperRelation ? papers : sources;
-  const source = endpoints.find(s => s.id === ends.source), target = endpoints.find(s => s.id === ends.target);
-  const evidenceSource = paperRelation ? sections.find(s => s.id === ends.evidence) : source;
   useEffect(() => {
-    const controller = new AbortController();
-    void (async () => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedSource = params.get('source_equation_id') ?? params.get('equation_id');
+    const requestedTarget = params.get('target_equation_id');
+    let restoredSource = '';
+    if (draftScope) {
+      draftKey.current = `fgl-research-draft-v1:${draftScope}:${defaultMode}`;
       try {
-        const response = await fetch(`/api/research/lineage/sources?limit=100&offset=${page * 100}`, { signal: controller.signal });
-        if (!response.ok) throw new Error('Source list unavailable');
-        const result = sourceList(await response.json());
-        if (controller.signal.aborted) return;
-        setSources(previous => page === 0 ? result.items : [...new Map([...previous, ...result.items].map(s => [s.id, s])).values()]);
-        setHasMore(result.hasMore);
-        setSourceNotice(result.items.length ? 'Source equations loaded.' : 'Import HTML to add source equations.');
-      } catch { if (!controller.signal.aborted) setSourceNotice('Source list unavailable. Refresh to retry.'); }
-    })();
-    return () => controller.abort();
-  }, [page, refresh]);
+        const raw = sessionStorage.getItem(draftKey.current);
+        const draft: unknown = raw && raw.length <= 32_768 ? JSON.parse(raw) : null;
+        if (object(draft) && object(draft.ends) && Object.values(draft.ends).every(v => typeof v === 'string' && v.length <= 200)) {
+          restoredSource = typeof draft.ends.source === 'string' ? draft.ends.source : '';
+          setEnds(current => ({ ...current, ...draft.ends as typeof current }));
+          if (['lineage', 'compatibility', 'contract', 'metadata'].includes(String(draft.mode))) setMode(String(draft.mode));
+          if (typeof draft.relation === 'string') setRelation(draft.relation);
+          if (typeof draft.rationale === 'string' && draft.rationale.length <= 1000) setRationale(draft.rationale);
+          if (object(draft.contract) && Object.values(draft.contract).every(v => typeof v === 'string' && v.length <= 4000)) setContract(current => ({ ...current, ...draft.contract as typeof current }));
+          if (object(draft.metadata) && Object.values(draft.metadata).every(v => typeof v === 'string' && v.length <= 2048)) setMetadata(draft.metadata as Record<string, string>);
+          if (typeof draft.sourcePaper === 'string') setSourcePaper(draft.sourcePaper);
+          if (typeof draft.targetPaper === 'string') setTargetPaper(draft.targetPaper);
+          setIsOpen(true);
+        }
+      } catch { setNotice('Local draft recovery unavailable. Keep this page open until the record is saved.'); }
+    }
+    if (requestedSource && requestedSource !== restoredSource) {
+      setEnds({ source: requestedSource, target: requestedTarget ?? '', producer: '', consumer: '', evidence: '' });
+      const requestedPaper = params.get('paper_id') && params.get('paper_version')
+        ? `${params.get('paper_id')}v${params.get('paper_version')}` : '';
+      setSourcePaper(requestedPaper);
+      setTargetPaper('');
+      setIsOpen(defaultOpen);
+    }
+    setDraftReady(true);
+  }, [draftScope, defaultMode, defaultOpen]);
+  useEffect(() => {
+    if (!draftReady || !draftKey.current) return;
+    try { sessionStorage.setItem(draftKey.current, JSON.stringify({ mode, ends, relation, rationale, contract, metadata, sourcePaper, targetPaper })); }
+    catch { queueMicrotask(() => setNotice('Local draft recovery unavailable. Keep this page open until the record is saved.')); }
+  }, [draftReady, mode, ends, relation, rationale, contract, metadata, sourcePaper, targetPaper]);
+  const producerSources = useEquationSources(sourcePaper, page, refresh, ends.source, draftReady);
+  const consumerSources = useEquationSources(targetPaper, targetPage, refresh, ends.target, draftReady);
+  const sourceNotice = listNotice || producerSources.notice;
+  const hasMore = producerSources.hasMore;
+  const paperRelation = mode === 'lineage' && ['citation', 'revision'].includes(relation);
+  const source = (paperRelation ? papers : producerSources.items).find(s => s.id === ends.source);
+  const target = (paperRelation ? papers : consumerSources.items).find(s => s.id === ends.target);
+  const evidenceSource = paperRelation ? sections.find(s => s.id === ends.evidence) : source;
+  const invalidPorts = (mode === 'compatibility' && (!source || !target ||
+    !source.symbols.includes(ends.producer) || !target.symbols.includes(ends.consumer))) ||
+    (mode === 'contract' && (!source || !source.symbols.includes(ends.producer)));
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -92,7 +193,7 @@ export default function ResearchCreatePanel({
         if (controller.signal.aborted) return;
         setPapers(previous => paperPage === 0 ? result.items : [...new Map([...previous, ...result.items].map(s => [s.id, s])).values()]);
         setPaperHasMore(result.hasMore);
-      } catch { if (!controller.signal.aborted) setSourceNotice('Paper list unavailable. Refresh to retry.'); }
+      } catch { if (!controller.signal.aborted) setListNotice('Paper list unavailable. Refresh to retry.'); }
     })();
     return () => controller.abort();
   }, [paperPage, refresh]);
@@ -106,7 +207,7 @@ export default function ResearchCreatePanel({
         if (controller.signal.aborted) return;
         setSections(previous => sectionPage === 0 ? result.items : [...new Map([...previous, ...result.items].map(s => [s.id, s])).values()]);
         setSectionHasMore(result.hasMore);
-      } catch { if (!controller.signal.aborted) setSourceNotice('Section list unavailable. Refresh to retry.'); }
+      } catch { if (!controller.signal.aborted) setListNotice('Section list unavailable. Refresh to retry.'); }
     })();
     return () => controller.abort();
   }, [sectionPage, refresh]);
@@ -193,6 +294,7 @@ export default function ResearchCreatePanel({
       }
       else if (!object(result) || result.paper_id !== metadata.paper_id.trim() || result.has_html !== false ||
         result.equation_count !== 0 || typeof result.registered_by !== 'string') throw new Error('Invalid metadata receipt');
+      if (draftKey.current) { try { sessionStorage.removeItem(draftKey.current); } catch { /* Local recovery is optional; the receipt is authoritative. */ } }
       setNotice('Record saved. Source attribution and review are not mathematical proof.'); onCreated();
     } catch (error) { setNotice(`Not confirmed; inputs unchanged. ${error instanceof Error ? error.message : 'Retry.'}`); }
     finally { flight.current = false; setBusy(false); }
@@ -201,7 +303,8 @@ export default function ResearchCreatePanel({
   return (
     <details
       id={id}
-      open={defaultOpen || undefined}
+      open={isOpen}
+      onToggle={event => setIsOpen(event.currentTarget.open)}
       className="group border border-border/80 rounded-xl bg-card/90 backdrop-blur-xs px-3 py-2 text-xs shadow-2xs transition-colors hover:border-primary/40 open:border-primary/40 open:pb-3"
     >
       <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden font-medium text-foreground hover:text-primary transition-colors select-none flex flex-wrap items-center justify-between gap-2">
@@ -230,6 +333,8 @@ export default function ResearchCreatePanel({
           disabled={busy}
           onClick={() => {
             setPage(0);
+            setTargetPage(0);
+            setListNotice('');
             setPaperPage(0);
             setSectionPage(0);
             setRefresh(value => value + 1);
@@ -246,6 +351,12 @@ export default function ResearchCreatePanel({
             className="text-xs px-2 py-0.5 rounded border border-border/60 hover:bg-muted/50 transition-colors disabled:opacity-50"
           >
             Load more sources
+          </button>
+        ) : null}
+        {consumerSources.hasMore && mode !== 'contract' && !paperRelation ? (
+          <button type="button" disabled={busy} onClick={() => setTargetPage(value => value + 1)}
+            className="text-xs px-2 py-0.5 rounded border border-border/60 hover:bg-muted/50 disabled:opacity-50">
+            Load more consumer sources
           </button>
         ) : null}
         {paperHasMore ? (
@@ -312,8 +423,31 @@ export default function ResearchCreatePanel({
             <>
               {(['source', 'target'] as const)
                 .filter(key => mode !== 'contract' || key === 'source')
-                .map(key => (
-                  <label key={key} htmlFor={`endpoint-${key}`} className="block text-xs font-medium text-foreground">
+                .map(key => {
+                  const selected = key === 'source' ? source : target;
+                  const choices = paperRelation ? papers : (key === 'source' ? producerSources.items : consumerSources.items);
+                  const html = selected?.latex ? renderFormulaHtml(selected.latex) : null;
+                  return (
+                  <div key={key} className="space-y-2 min-w-0">
+                    {!paperRelation ? <label htmlFor={`paper-${key}`} className="block text-xs font-medium text-foreground">
+                      {key === 'source' ? 'Producer paper' : 'Consumer paper'}
+                      <select id={`paper-${key}`} name={`${key}_paper`} value={key === 'source' ? sourcePaper : targetPaper}
+                        onChange={event => {
+                          if (key === 'source') { setSourcePaper(event.target.value); setPage(0); }
+                          else { setTargetPaper(event.target.value); setTargetPage(0); }
+                          setEnds(current => ({ ...current, [key]: '', [key === 'source' ? 'producer' : 'consumer']: '' }));
+                          if (mode === 'compatibility') syncWorkspaceContext({
+                            [key === 'source' ? 'source_equation_id' : 'target_equation_id']: null, mapping_id: null, candidate_id: null,
+                          });
+                        }}
+                        className="block w-full min-w-0 border border-border/60 rounded-md p-1.5 mt-1 bg-background text-foreground text-xs">
+                        <option value="">All papers · choose a paper to narrow equations</option>
+                        {[...new Map(papers.map(p => [paperKey(p), p])).values()].map(p => (
+                          <option key={p.id} value={paperKey(p)}>{p.text || p.paper_id} · {p.paper_id} v{p.version}</option>
+                        ))}
+                      </select>
+                    </label> : null}
+                  <label htmlFor={`endpoint-${key}`} className="block text-xs font-medium text-foreground">
                     {paperRelation
                       ? (key === 'source' ? 'Cited predecessor paper' : 'Citing descendant paper')
                       : (key === 'source' ? 'Source / producer equation' : 'Target / consumer equation')}
@@ -321,23 +455,38 @@ export default function ResearchCreatePanel({
                       id={`endpoint-${key}`}
                       name={key}
                       required
-                      value={endpoints.some(item => item.id === ends[key]) ? ends[key] : ''}
-                      onChange={e => setEnds(current => ({
+                      value={choices.some(item => item.id === ends[key]) ? ends[key] : ''}
+                      onChange={e => { setEnds(current => ({
                         ...current,
                         [key]: e.target.value,
                         [key === 'source' ? 'producer' : 'consumer']: '',
-                      }))}
+                      }));
+                        if (mode === 'compatibility') syncWorkspaceContext({
+                          [key === 'source' ? 'source_equation_id' : 'target_equation_id']: e.target.value || null,
+                          mapping_id: null, candidate_id: null,
+                        });
+                      }}
                       className="block w-full border border-border/60 rounded-md p-1.5 mt-1 bg-background text-foreground text-xs"
                     >
                       <option value="">Choose {paperRelation ? 'paper' : 'equation'}</option>
-                      {endpoints.map(s => (
+                      {choices.map(s => (
                         <option key={s.id} value={s.id}>
                           {s.paper_id} v{s.version} · {s.anchor ?? s.id} · {s.latex}
                         </option>
                       ))}
                     </select>
                   </label>
-                ))}
+                  {!paperRelation && selected ? (
+                    <section aria-label={`${key === 'source' ? 'Producer' : 'Consumer'} source preview`} className="min-w-0 rounded-md border border-border/60 p-2">
+                      <p className="text-[11px] break-words">{selected.paper_id} v{selected.version} · {selected.anchor ?? 'No source anchor'}</p>
+                      {html ? <div className="overflow-x-auto max-w-full py-2" dangerouslySetInnerHTML={{ __html: html }} /> : <code className="block break-all">{selected.latex}</code>}
+                      <Link className="inline-flex items-center min-h-11 sm:min-h-0 underline text-primary text-xs" href={`/graph?mode=campaign&${new URLSearchParams({ paper_id: selected.paper_id, paper_version: String(selected.version), equation_id: selected.id })}`}>Inspect exact source and contracts</Link>
+                      {!selected.symbols.length && (mode === 'compatibility' || (mode === 'contract' && key === 'source')) ? <p role="alert" className="mt-1 text-xs text-destructive">No stored symbols are available for this {mode === 'contract' ? 'source' : key === 'source' ? 'producer' : 'consumer'} equation. {mode === 'contract' ? 'Symbol contract review' : 'Port mapping'} is unavailable. Inspect the source and request parser support, or choose a supported equation.</p> : null}
+                    </section>
+                  ) : null}
+                  {!paperRelation && key === 'target' && consumerSources.notice !== 'Source equations loaded.' ? <output className="block text-[11px] text-muted-foreground" aria-live="polite">Consumer: {consumerSources.notice}</output> : null}
+                  </div>
+                ); })}
               {mode === 'contract' ? (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -373,6 +522,7 @@ export default function ResearchCreatePanel({
                       id="contract-reviewed-symbol"
                       name="reviewed_symbol"
                       required
+                      disabled={!source?.symbols.length}
                       value={ends.producer}
                       onChange={e => setEnds(current => ({ ...current, producer: e.target.value }))}
                       className="block w-full border border-border/60 rounded-md p-1.5 mt-1 bg-background text-foreground text-xs"
@@ -631,6 +781,7 @@ export default function ResearchCreatePanel({
                         id={`compat-${key}-symbol`}
                         name={`${key}_symbol`}
                         required
+                        disabled={!(key === 'producer' ? source : target)?.symbols.length}
                         value={ends[key]}
                         onChange={e => setEnds(current => ({ ...current, [key]: e.target.value }))}
                         className="block w-full border border-border/60 rounded-md p-1.5 mt-1 bg-background text-foreground text-xs"
@@ -645,13 +796,14 @@ export default function ResearchCreatePanel({
                   <p className="text-[11px] text-muted-foreground">
                     The server resolves contracts. No client-supplied compatibility verdict is accepted.
                   </p>
+                  <p className="text-[11px] text-muted-foreground">Match the exact notation against both source previews. Do not substitute a different symbol when the intended identifier is missing; request parser support before mapping.</p>
                 </>
               )}
             </>
           )}
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || invalidPorts}
             className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
           >
             {busy ? 'Saving record…' : 'Save research record'}

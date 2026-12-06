@@ -13,7 +13,7 @@ from starlette.testclient import TestClient
 
 from app.lineage import PaperCoverageRecord
 from app.main import app
-from app.research_store import Neo4jResearchStore
+from app.research_store import Neo4jResearchStore, ResearchValidationError
 
 AUTH_HEADERS = {
     "Authorization": "Bearer test-service-secret",
@@ -137,6 +137,44 @@ def test_source_context_lookup_requires_auth_and_bounded_id():
     assert client.get(
         "/v1/research/lineage/sources", headers=AUTH_HEADERS,
         params={"source_id": "x" * 201},
+    ).status_code == 422
+
+
+def test_source_paper_filter_passes_only_authenticated_workspace(monkeypatch):
+    calls = []
+
+    async def read_sources(self, **kwargs):
+        calls.append(kwargs)
+        return {"items": [], "has_more": False}
+
+    monkeypatch.setattr(Neo4jResearchStore, "list_research_sources", read_sources)
+    response = TestClient(app).get(
+        "/v1/research/lineage/sources", headers=AUTH_HEADERS,
+        params={"paper_id": "2611.33111", "paper_version": 1, "limit": 3},
+    )
+    assert response.status_code == 200
+    assert calls == [{"workspace_id": "ws-lineage-1", "limit": 3, "offset": 0,
+                      "kind": "equation", "source_id": None,
+                      "paper_id": "2611.33111", "paper_version": 1}]
+
+
+@pytest.mark.parametrize("params", [
+    {"paper_id": ""}, {"paper_id": "   "}, {"paper_id": "x" * 201},
+    {"paper_version": 0}, {"paper_version": 1000000}, {"paper_version": "wrong"},
+])
+def test_source_paper_filter_rejects_invalid_scope(params):
+    assert TestClient(app).get(
+        "/v1/research/lineage/sources", headers=AUTH_HEADERS, params=params,
+    ).status_code == 422
+
+
+def test_source_validation_error_maps_to_422_not_503(monkeypatch):
+    async def reject_sources(self, **kwargs):
+        raise ResearchValidationError("Invalid research paper ID.")
+
+    monkeypatch.setattr(Neo4jResearchStore, "list_research_sources", reject_sources)
+    assert TestClient(app).get(
+        "/v1/research/lineage/sources", headers=AUTH_HEADERS, params={"paper_id": "2611.33111"},
     ).status_code == 422
 
 

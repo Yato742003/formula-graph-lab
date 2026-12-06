@@ -15,6 +15,7 @@ import StageNav, {
   useWorkbenchMode,
   useWorkbenchStageShortcuts,
   useWorkspaceLocation,
+  syncWorkspaceContext,
   withContext,
 } from '@/components/workspace-shell';
 
@@ -695,6 +696,7 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   const [graphNotice, setGraphNotice] = useState('Loading saved evidence…');
   const [graphFailure, setGraphFailure] = useState<string | null>(null);
   const graphLoadTarget = useRef<{ id: string; version?: number } | undefined>(undefined);
+  const loadedPaperRef = useRef<{ id: string; version?: number } | null>(null);
   const [selectedSearchHit, setSelectedSearchHit] =
     useState<EvidenceSearchHit | null>(null);
   const [localTex, setLocalTex] = useState(false);
@@ -735,14 +737,14 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
     if (!isRightCollapsed && inspectorFocusRequested.current) {
       inspectorFocusRequested.current = false;
       const inspector = document.getElementById('formula-inspector');
-      inspector?.scrollIntoView?.({ block: 'nearest' });
+      inspector?.scrollIntoView?.({ block: 'start' });
       inspector?.focus({ preventScroll: true });
     }
   }, [isRightCollapsed]);
   const openInspector = useCallback(() => {
     if (!isRightCollapsed) {
       const inspector = document.getElementById('formula-inspector');
-      inspector?.scrollIntoView?.({ block: 'nearest' });
+      inspector?.scrollIntoView?.({ block: 'start' });
       inspector?.focus({ preventScroll: true });
     } else {
       inspectorFocusRequested.current = true;
@@ -820,12 +822,13 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
         setIsLeftCollapsed((prev) => !prev);
       } else if (e.key === ']' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        setIsRightCollapsed((prev) => !prev);
+        if (isRightCollapsed) openInspector();
+        else setIsRightCollapsed(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed, setIsRightCollapsed]);
+  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed, setIsRightCollapsed, isRightCollapsed, openInspector]);
 
   useEffect(() => {
     if (!isImporting) return;
@@ -1389,14 +1392,29 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
         }
         const completed = result as EvidenceGraphSnapshotResponse;
         setGraphSnapshot(completed);
+        loadedPaperRef.current = completed.paper
+          ? { id: completed.paper.paper_id, version: completed.paper.version ?? undefined }
+          : null;
         if (completed.nodes.length > 0) {
           setSelectedSearchHit(null);
-          setSelectedId((current) =>
-            completed.nodes.some((node) => node.uuid === current)
-              ? current
-              : (completed.nodes.find((node) => node.kind === 'Equation')
-                  ?.uuid ?? completed.nodes[0].uuid),
-          );
+          const context = new URLSearchParams(window.location.search);
+          const requestedEquation = context.get('equation_id');
+          const selected = completed.nodes.find(node => node.uuid === requestedEquation) ??
+            completed.nodes.find(node => node.kind === 'Equation') ?? completed.nodes[0];
+          setSelectedId(selected.uuid);
+          if (completed.paper) {
+            const changedPaper = context.has('paper_id') && (
+              context.get('paper_id') !== completed.paper.paper_id ||
+              (context.has('paper_version') && context.get('paper_version') !== String(completed.paper.version))
+            );
+            graphLoadTarget.current = { id: completed.paper.paper_id, version: completed.paper.version ?? undefined };
+            syncWorkspaceContext({
+              paper_id: completed.paper.paper_id,
+              paper_version: completed.paper.version != null ? String(completed.paper.version) : null,
+              equation_id: selected.kind === 'Equation' ? selected.uuid : null,
+              ...(changedPaper ? { mapping_id: null, candidate_id: null, source_equation_id: null, target_equation_id: null } : {}),
+            });
+          }
         }
         setGraphNotice(
           completed.paper
@@ -1446,16 +1464,24 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
     [loadPersistedGraph],
   );
 
+  const requestedPaperId = workspaceParams.get('paper_id');
+  const requestedPaperVersion = workspaceParams.get('paper_version');
   useEffect(() => {
+    const version = requestedPaperVersion && /^[1-9]\d{0,5}$/.test(requestedPaperVersion)
+      ? Number(requestedPaperVersion) : undefined;
+    if (requestedPaperId && loadedPaperRef.current?.id === requestedPaperId &&
+      loadedPaperRef.current?.version === version &&
+      graphLoadTarget.current?.id === requestedPaperId &&
+      graphLoadTarget.current?.version === version) return;
     const lifecycle = new AbortController();
     const task = window.setTimeout(() => {
-      void loadPersistedGraph(lifecycle.signal);
+      void loadPersistedGraph(lifecycle.signal, requestedPaperId ? { id: requestedPaperId, version } : undefined);
     }, 0);
     return () => {
       window.clearTimeout(task);
       lifecycle.abort();
     };
-  }, [loadPersistedGraph]);
+  }, [loadPersistedGraph, requestedPaperId, requestedPaperVersion]);
 
   useEffect(() => {
     const context = document.modelContext;
@@ -1624,6 +1650,15 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   function selectSearchHit(hit: EvidenceSearchHit) {
     setSelectedSearchHit(hit);
     setSelectedId(hit.uuid);
+    syncWorkspaceContext({
+      paper_id: hit.paper_id,
+      paper_version: hit.version != null ? String(hit.version) : null,
+      equation_id: hit.kind === 'Equation' ? hit.uuid : null,
+      source_equation_id: null,
+      target_equation_id: null,
+      mapping_id: null,
+      candidate_id: null,
+    });
     setNotice(
       `Search evidence · ${hit.paper_id}${hit.version ? `v${hit.version}` : ''} · ${hit.kind}`,
     );
@@ -1632,6 +1667,18 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   function selectGraphNode(nodeId: string) {
     setSelectedSearchHit(null);
     setSelectedId(nodeId);
+    const node = evidenceNodes.find(item => item.uuid === nodeId);
+    if (node) {
+      syncWorkspaceContext({
+        paper_id: node.paper_id,
+        paper_version: node.version != null ? String(node.version) : null,
+        equation_id: node.kind === 'Equation' ? nodeId : null,
+        source_equation_id: null,
+        target_equation_id: null,
+        mapping_id: null,
+        candidate_id: null,
+      });
+    }
   }
 
   const importPhases = [
@@ -2284,6 +2331,7 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
               </div>
               <div hidden={activeViewTab === 'spec'} className="shrink-0 mb-2">
                 <ResearchCreatePanel
+                  draftScope={user.email}
                   key={activeViewTab === 'compat' ? 'compat' : 'lineage'}
                   id={activeViewTab === 'compat' ? 'compatibility-add-evidence' : 'graph-add-evidence'}
                   defaultMode={activeViewTab === 'compat' ? 'compatibility' : 'lineage'}
@@ -2637,7 +2685,10 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
                           <Check size={14} /> Approved for candidate compilation
                         </span>
                         <Link
-                          href={withContext('/proposals', workspaceParams)}
+                          href={withContext(`/proposals?${new URLSearchParams({
+                            mapping_id: m.mappingId, source_equation_id: m.producer.equationId,
+                            target_equation_id: m.consumer.equationId,
+                          })}`, workspaceParams)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors shadow-xs"
                         >
                           <span>Proceed to Step 4: Proposals</span>
@@ -3435,9 +3486,11 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
               <button
                 type="button"
                 className="wb-inspector-toggle"
-                onClick={() => setIsRightCollapsed((v) => !v)}
+                onClick={() => { if (isRightCollapsed) openInspector(); else setIsRightCollapsed(true); }}
                 title={isRightCollapsed ? 'Expand inspector (])' : 'Collapse inspector (])'}
                 aria-label={isRightCollapsed ? 'Expand inspector' : 'Collapse inspector'}
+                aria-expanded={!isRightCollapsed}
+                aria-controls="formula-inspector"
               >
                 {isRightCollapsed ? (
                   <PanelRightOpen size={14} aria-hidden="true" />

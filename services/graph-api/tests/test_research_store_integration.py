@@ -1373,6 +1373,18 @@ async def test_metadata_registration_is_durable_scoped_and_idempotent():
             source_id=source["id"],
         )
         assert resolved["items"] == [source]
+        scoped = await store.list_research_sources(
+            workspace_id=workspace_id, paper_id=source["paper_id"], paper_version=source["version"],
+        )
+        assert scoped["items"] == [source]
+        assert scoped["has_more"] is False
+        for scope in (
+            {"workspace_id": "foreign", "paper_id": source["paper_id"]},
+            {"workspace_id": workspace_id, "paper_id": source["paper_id"], "paper_version": 99},
+            {"workspace_id": workspace_id, "paper_id": target["paper_id"],
+             "source_id": source["id"]},
+        ):
+            assert (await store.list_research_sources(**scope))["items"] == []
         assert (
             await store.list_research_sources(
                 workspace_id="foreign",

@@ -888,6 +888,10 @@ describe('F1 (Review/Verify) & F3 (Markdown/LaTeX Export & Epistemic Integrity)'
     render(<ResearchStagePage user={TEST_USER} surface="proposals" />);
     expect(screen.queryByLabelText('Compiler replay report')).toBeNull();
     await waitFor(() => {
+      expect(within(screen.getByLabelText('Reviewed compatible mapping')).getAllByRole('option').length).toBeGreaterThan(1);
+    });
+    fireEvent.change(screen.getByLabelText('Reviewed compatible mapping'), { target: { value: 'map_compat_1' } });
+    await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Compile hypothesis' }) as HTMLButtonElement).disabled).toBe(false);
     });
     fireEvent.click(screen.getByRole('button', { name: 'Compile hypothesis' }));
