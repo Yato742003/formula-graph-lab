@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sites } from '@openai/sites-vite-plugin';
-import tailwindcss from '@tailwindcss/postcss';
+import tailwindcss from '@tailwindcss/vite';
 import vinext from 'vinext';
 import { defineConfig } from 'vite';
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
@@ -21,7 +21,6 @@ export default defineConfig(async ({ command }) => {
   );
 
   return {
-    css: { postcss: { plugins: [tailwindcss()] } },
     server: isCodexSeatbeltSandbox
       ? { watch: { useFsEvents: false, usePolling: true } }
       : undefined,
@@ -29,6 +28,7 @@ export default defineConfig(async ({ command }) => {
       exclude: ['cloudflare:workers'],
     },
     plugins: [
+      tailwindcss(),
       vinext(),
       // `.openai/hosting.json` is gitignored; skip build-time Sites packaging on clean CI checkouts.
       ...(command !== 'build' || hasSitesHostingConfig ? [sites()] : []),

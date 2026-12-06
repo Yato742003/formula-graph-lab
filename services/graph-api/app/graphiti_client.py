@@ -1,21 +1,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-
-from graphiti_core import Graphiti
-from graphiti_core.errors import NodeNotFoundError
-from graphiti_core.nodes import EpisodeType, EpisodicNode
-from graphiti_core.search.search_config import (
-    EdgeReranker,
-    EdgeSearchConfig,
-    EdgeSearchMethod,
-    EpisodeReranker,
-    EpisodeSearchConfig,
-    EpisodeSearchMethod,
-    SearchConfig,
-)
+from typing import TYPE_CHECKING
 
 from app.episodes import ResearchEpisode
+
+if TYPE_CHECKING:
+    from graphiti_core import Graphiti
 
 
 class NativeGraphitiClient:
@@ -25,6 +16,9 @@ class NativeGraphitiClient:
         self.client = client
 
     async def prepare_episode(self, episode: ResearchEpisode) -> None:
+        from graphiti_core.errors import NodeNotFoundError
+        from graphiti_core.nodes import EpisodeType, EpisodicNode
+
         try:
             existing = await EpisodicNode.get_by_uuid(self.client.driver, episode.uuid)
         except NodeNotFoundError:
@@ -50,6 +44,16 @@ class NativeGraphitiClient:
         group_id: str,
         limit: int,
     ) -> list[str]:
+        from graphiti_core.search.search_config import (
+            EdgeReranker,
+            EdgeSearchConfig,
+            EdgeSearchMethod,
+            EpisodeReranker,
+            EpisodeSearchConfig,
+            EpisodeSearchMethod,
+            SearchConfig,
+        )
+
         config = SearchConfig(
             edge_config=EdgeSearchConfig(
                 search_methods=[

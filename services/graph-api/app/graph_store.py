@@ -5,14 +5,23 @@ from datetime import datetime
 from typing import Protocol
 from uuid import uuid4
 
-from graphiti_core import Graphiti
-from graphiti_core.nodes import EpisodeType
-
 from app.enrichment import EnrichmentNeedsReconciliation, EnrichmentReceiptStore
 from app.episodes import ResearchEpisode, build_paper_episodes
-from app.graphiti_client import NativeGraphitiClient
 from app.models import ExtractedPaper
 from app.ontology import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
+
+_SEMANTIC_DEPENDENCY_ERROR = (
+    "Optional dependency 'semantic' (graphiti-core) is required when "
+    "FGL_ENABLE_SEMANTIC_ENRICHMENT=true"
+)
+
+
+def _load_episode_json_source() -> object:
+    try:
+        from graphiti_core.nodes import EpisodeType
+    except ImportError:
+        return "json"
+    return EpisodeType.json
 
 
 class EpisodeClient(Protocol):
@@ -47,6 +56,12 @@ class GraphitiResearchStore:
 
     @classmethod
     def connect(cls, uri: str, user: str, password: str) -> GraphitiResearchStore:
+        try:
+            from graphiti_core import Graphiti
+
+            from app.graphiti_client import NativeGraphitiClient
+        except ImportError as exc:
+            raise RuntimeError(_SEMANTIC_DEPENDENCY_ERROR) from exc
         return cls(NativeGraphitiClient(Graphiti(uri, user, password)))
 
     async def initialize(self) -> None:
@@ -98,7 +113,7 @@ class GraphitiResearchStore:
                             if paper.source_kind == "local_tex"
                             else f"Structured HTML/MathML extraction from {paper.source_url}"
                         ),
-                        reference_time=episode.reference_time, source=EpisodeType.json,
+                        reference_time=episode.reference_time, source=_load_episode_json_source(),
                         group_id=episode.group_id, uuid=episode.uuid,
                         entity_types=ENTITY_TYPES, edge_types=EDGE_TYPES,
                         edge_type_map=EDGE_TYPE_MAP, excluded_entity_types=["Hypothesis"],

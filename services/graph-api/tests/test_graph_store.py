@@ -1,5 +1,7 @@
+import importlib
 import inspect
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,3 +212,58 @@ async def test_native_adapter_searches_semantic_edges_and_bm25_episodes():
     }
     assert [method.value for method in config.episode_config.search_methods] == ["bm25"]
     assert sdk.search_.await_args.kwargs["group_ids"] == ["workspace_hash"]
+
+
+@pytest.mark.asyncio
+async def test_graph_store_and_main_import_without_graphiti_core(monkeypatch):
+    import app as app_pkg
+
+    blocked_roots = ("graphiti_core", "numpy", "openai", "posthog")
+    for name in list(sys.modules):
+        if name in blocked_roots or any(name.startswith(f"{root}.") for root in blocked_roots):
+            monkeypatch.setitem(sys.modules, name, None)
+    for root in blocked_roots:
+        monkeypatch.setitem(sys.modules, root, None)
+    monkeypatch.setitem(sys.modules, "graphiti_core.nodes", None)
+
+    for target in ("app.graphiti_client", "app.graph_store", "app.main"):
+        original = sys.modules.get(target)
+        monkeypatch.delitem(sys.modules, target, raising=False)
+        attr = target.split(".", 1)[1]
+        if original is not None:
+            monkeypatch.setattr(app_pkg, attr, original, raising=False)
+
+    graph_store_mod = importlib.import_module("app.graph_store")
+    main_mod = importlib.import_module("app.main")
+
+    assert main_mod.GraphitiResearchStore is graph_store_mod.GraphitiResearchStore
+    with pytest.raises(RuntimeError, match="Optional dependency 'semantic'"):
+        graph_store_mod.GraphitiResearchStore.connect("bolt://localhost:7687", "neo4j", "secret")
+
+    class FakeEpisodeClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def prepare_episode(self, episode) -> None:
+            return None
+
+        async def add_episode(self, **kwargs: object) -> object:
+            self.calls.append(dict(kwargs))
+            return {"uuid": kwargs["uuid"]}
+
+        async def build_indices_and_constraints(self) -> object:
+            return None
+
+        async def search_episode_uuids(self, query: str, group_id: str, limit: int) -> list[str]:
+            return []
+
+        async def close(self) -> object:
+            return None
+
+    fake_client = FakeEpisodeClient()
+    store = graph_store_mod.GraphitiResearchStore(fake_client)
+    results = await store.ingest_paper_version(
+        workspace_id="slim-lab", paper=sample(), receipts=MemoryReceipts(),
+    )
+    assert len(results) == 2
+    assert all(call["source"] == "json" for call in fake_client.calls)

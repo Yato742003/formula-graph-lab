@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12, <4"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -394,7 +394,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
-    { name = "graphiti-core" },
     { name = "httpx" },
     { name = "lxml" },
     { name = "neo4j" },
@@ -405,6 +404,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "graphiti-core" },
     { name = "hypothesis" },
     { name = "mcp" },
     { name = "pytest" },
@@ -414,11 +414,15 @@ dev = [
 mcp = [
     { name = "mcp" },
 ]
+semantic = [
+    { name = "graphiti-core" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.116,<1" },
-    { name = "graphiti-core", specifier = "==0.30.1" },
+    { name = "graphiti-core", marker = "extra == 'dev'", specifier = "==0.30.1" },
+    { name = "graphiti-core", marker = "extra == 'semantic'", specifier = "==0.30.1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.120,<7" },
     { name = "lxml", specifier = ">=6,<7" },
@@ -432,7 +436,7 @@ requires-dist = [
     { name = "sympy", specifier = ">=1.14,<2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.35,<1" },
 ]
-provides-extras = ["mcp", "dev"]
+provides-extras = ["mcp", "semantic", "dev"]
 
 [[package]]
 name = "graphiti-core"
