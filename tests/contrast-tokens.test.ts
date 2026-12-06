@@ -5,6 +5,10 @@ const styles = readFileSync(
   new URL('../app/globals.css', import.meta.url),
   'utf8',
 );
+const opsStyles = readFileSync(
+  new URL('../app/ops/ops.css', import.meta.url),
+  'utf8',
+);
 
 function cssRule(selector: string): string {
   let declarations: string | undefined;
@@ -135,8 +139,8 @@ describe('small-text contrast tokens', () => {
           ),
         ).toBeGreaterThanOrEqual(4.5);
     }
-    expect(styles).toMatch(/\.ops-http-table\s*\{[^}]*table-layout:\s*fixed/);
-    expect(styles).toMatch(
+    expect(opsStyles).toMatch(/\.ops-http-table\s*\{[^}]*table-layout:\s*fixed/);
+    expect(opsStyles).toMatch(
       /\.ops-deadletter-table\s*\{[^}]*table-layout:\s*fixed/,
     );
   });
@@ -156,8 +160,8 @@ describe('P1 accessibility regressions', () => {
     expect(cssRule('.onboarding-checklist-list input')).toContain('pointer-events: auto');
     expect(cssRule('.version-badge')).toContain('color: #065f46');
     expect(styles).toMatch(/\.import-notice\s*\{[^}]*color:\s*var\(--muted-foreground\)/);
-    expect(styles).toMatch(/@media \(max-width: 640px\)[\s\S]*\.ops-http-table\s*\{[^}]*min-width:\s*0/);
+    expect(opsStyles).toMatch(/@media \(max-width: 640px\)[\s\S]*\.ops-http-table\s*\{[^}]*min-width:\s*0/);
     expect(styles).toMatch(/#problem-spec-dtype[^}]*min-height: 44px/);
-    expect(styles).toContain('content: attr(data-label)');
+    expect(opsStyles).toContain('content: attr(data-label)');
   });
 });

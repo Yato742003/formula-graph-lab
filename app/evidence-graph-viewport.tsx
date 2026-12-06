@@ -29,9 +29,8 @@ import {
   SlidersHorizontal,
   Waypoints,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import {
-  Suspense,
-  lazy,
   memo,
   useCallback,
   useEffect,
@@ -68,11 +67,28 @@ export {
   type InCardSymbol,
 };
 
+let prefetched3D = false;
+
 const prefetch3DViewport = () => {
+  if (prefetched3D || typeof window === 'undefined') return;
+  prefetched3D = true;
   void import('@/app/graph-3d-viewport');
 };
 
-const Graph3DViewport = lazy(() => import('@/app/graph-3d-viewport'));
+const Graph3DViewport = dynamic(
+  () =>
+    typeof window !== 'undefined'
+      ? import('@/app/graph-3d-viewport')
+      : Promise.resolve({ default: () => null }),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex items-center justify-center w-full h-full min-h-0 text-slate-300 bg-[#060b16] text-xs font-mono tracking-wide">
+        Loading 3D Scientific Observatory…
+      </div>
+    ),
+  },
+);
 
 type LaneTone = 'paper' | 'section' | 'equation' | 'concept' | 'hypothesis';
 
@@ -1582,21 +1598,13 @@ export default function EvidenceGraphViewport({
         aria-label="Interactive evidence graph"
       >
         {viewMode === '3d' ? (
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center w-full h-full min-h-0 text-slate-300 bg-[#060b16] text-xs font-mono tracking-wide">
-                Loading 3D Scientific Observatory…
-              </div>
-            }
-          >
-            <Graph3DViewport
-              nodes={visibleNodes}
-              edges={visibleEdges}
-              selectedId={selectedId}
-              onSelect={onSelect}
-              isFullscreen={isFullscreen}
-            />
-          </Suspense>
+          <Graph3DViewport
+            nodes={visibleNodes}
+            edges={visibleEdges}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            isFullscreen={isFullscreen}
+          />
         ) : (
           <>
             <span className="sr-only" id="graph-keyboard-help">

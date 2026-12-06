@@ -1,6 +1,37 @@
 'use client';
 
-import * as THREE from 'three';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  DirectionalLight,
+  DodecahedronGeometry,
+  DoubleSide,
+  FogExp2,
+  Group,
+  HemisphereLight,
+  IcosahedronGeometry,
+  InstancedMesh,
+  Line,
+  LineBasicMaterial,
+  LineSegments,
+  MathUtils,
+  Mesh,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  Object3D,
+  OctahedronGeometry,
+  PerspectiveCamera,
+  Points,
+  PointsMaterial,
+  Raycaster,
+  RingGeometry,
+  Scene,
+  TetrahedronGeometry,
+  Vector2,
+  Vector3,
+  WebGLRenderer,
+} from 'three';
 import {
   Cpu,
   Focus,
@@ -205,8 +236,8 @@ function buildLayout3DInput(
 }
 
 type OrbitState = {
-  target: THREE.Vector3;
-  desiredTarget: THREE.Vector3;
+  target: Vector3;
+  desiredTarget: Vector3;
   theta: number;
   desiredTheta: number;
   phi: number;
@@ -221,7 +252,7 @@ type EdgeSegmentMeta = {
   sourceId: string;
   targetId: string;
   relation: EvidenceRelationType;
-  baseColor: THREE.Color;
+  baseColor: Color;
   baseIntensity: number;
 };
 
@@ -243,8 +274,8 @@ export default function Graph3DViewport({
   const [layoutEngine, setLayoutEngine] = useState<LayoutEngineKind>('ts-fallback');
 
   const orbitRef = useRef<OrbitState>({
-    target: new THREE.Vector3(0, 0, 0),
-    desiredTarget: new THREE.Vector3(0, 0, 0),
+    target: new Vector3(0, 0, 0),
+    desiredTarget: new Vector3(0, 0, 0),
     theta: 0.62,
     desiredTheta: 0.62,
     phi: 1.18,
@@ -254,13 +285,13 @@ export default function Graph3DViewport({
   });
 
   const framingPresetsRef = useRef<{
-    overview: { target: THREE.Vector3; theta: number; phi: number; radius: number };
-    roots: { target: THREE.Vector3; theta: number; phi: number; radius: number };
-    canopy: { target: THREE.Vector3; theta: number; phi: number; radius: number };
+    overview: { target: Vector3; theta: number; phi: number; radius: number };
+    roots: { target: Vector3; theta: number; phi: number; radius: number };
+    canopy: { target: Vector3; theta: number; phi: number; radius: number };
   }>({
-    overview: { target: new THREE.Vector3(0, 0, 0), theta: 0.62, phi: 1.18, radius: 56 },
-    roots: { target: new THREE.Vector3(-12, 0, 0), theta: -0.35, phi: 1.24, radius: 34 },
-    canopy: { target: new THREE.Vector3(10, 4, 0), theta: 1.15, phi: 0.92, radius: 38 },
+    overview: { target: new Vector3(0, 0, 0), theta: 0.62, phi: 1.18, radius: 56 },
+    roots: { target: new Vector3(-12, 0, 0), theta: -0.35, phi: 1.24, radius: 34 },
+    canopy: { target: new Vector3(10, 4, 0), theta: 1.15, phi: 0.92, radius: 38 },
   });
 
   // Compute lineage neighborhood for branch isolation.
@@ -346,12 +377,12 @@ export default function Graph3DViewport({
 
     const layoutInput = buildLayout3DInput(nodes, edges);
     const initialLayout = computeLayout3DFallback(layoutInput);
-    const nodePositions: THREE.Vector3[] = [];
+    const nodePositions: Vector3[] = [];
     const nodeProgress: number[] = [];
 
     for (let i = 0; i < nodes.length; i++) {
       nodePositions.push(
-        new THREE.Vector3(
+        new Vector3(
           initialLayout.nodeXYZP[i * 4] ?? 0,
           initialLayout.nodeXYZP[i * 4 + 1] ?? 0,
           initialLayout.nodeXYZP[i * 4 + 2] ?? 0,
@@ -381,17 +412,17 @@ export default function Graph3DViewport({
     };
 
     // Scene & lighting: calm deep observatory slate (#060b16), crisp hemisphere + key/rim lighting.
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x060b16);
-    scene.fog = new THREE.FogExp2(0x060b16, 0.0042);
+    const scene = new Scene();
+    scene.background = new Color(0x060b16);
+    scene.fog = new FogExp2(0x060b16, 0.0042);
 
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 420;
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 1200);
+    const camera = new PerspectiveCamera(44, width / height, 0.5, 1200);
 
-    let renderer: THREE.WebGLRenderer;
+    let renderer: WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+      renderer = new WebGLRenderer({ antialias: true, alpha: false });
     } catch {
       const fallback = document.createElement('output');
       fallback.className = 'spatial-webgl-fallback';
@@ -409,50 +440,50 @@ export default function Graph3DViewport({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.replaceChildren(renderer.domElement);
 
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 0.95);
+    const hemiLight = new HemisphereLight(0xdbeafe, 0x0f172a, 0.95);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.25);
+    const keyLight = new DirectionalLight(0xf8fafc, 1.25);
     keyLight.position.set(40, 65, 50);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.65);
+    const rimLight = new DirectionalLight(0x38bdf8, 0.65);
     rimLight.position.set(-45, -25, -40);
     scene.add(rimLight);
 
     // 1. Subtle Observatory Coordinate Rings & Spine Reference (Y = 0 plane)
-    const refGroup = new THREE.Group();
+    const refGroup = new Group();
     scene.add(refGroup);
     const ringRadii = [12, 22, 32];
     for (const r of ringRadii) {
       const segs = 96;
-      const pts: THREE.Vector3[] = [];
+      const pts: Vector3[] = [];
       for (let s = 0; s <= segs; s++) {
         const a = (s / segs) * Math.PI * 2;
-        pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r));
+        pts.push(new Vector3(Math.cos(a) * r, 0, Math.sin(a) * r));
       }
-      const rGeom = new THREE.BufferGeometry().setFromPoints(pts);
-      const rMat = new THREE.LineBasicMaterial({
+      const rGeom = new BufferGeometry().setFromPoints(pts);
+      const rMat = new LineBasicMaterial({
         color: 0x334155,
         transparent: true,
         opacity: r === 12 ? 0.24 : 0.14,
       });
-      refGroup.add(new THREE.Line(rGeom, rMat));
+      refGroup.add(new Line(rGeom, rMat));
     }
 
     // Subtle cross-axis tick lines for spatial orientation.
-    const axisGeom = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-36, 0, 0),
-      new THREE.Vector3(36, 0, 0),
-      new THREE.Vector3(0, 0, -36),
-      new THREE.Vector3(0, 0, 36),
+    const axisGeom = new BufferGeometry().setFromPoints([
+      new Vector3(-36, 0, 0),
+      new Vector3(36, 0, 0),
+      new Vector3(0, 0, -36),
+      new Vector3(0, 0, 36),
     ]);
-    const axisMat = new THREE.LineBasicMaterial({
+    const axisMat = new LineBasicMaterial({
       color: 0x1e293b,
       transparent: true,
       opacity: 0.45,
     });
-    refGroup.add(new THREE.LineSegments(axisGeom, axisMat));
+    refGroup.add(new LineSegments(axisGeom, axisMat));
 
     // Restrained distant ambient dust (200 muted points — never distracts from nodes).
     const dustCount = 200;
@@ -467,15 +498,15 @@ export default function Graph3DViewport({
       dustPos[i * 3 + 1] = y * dist * 0.72;
       dustPos[i * 3 + 2] = Math.sin(theta) * r * dist;
     }
-    const dustGeom = new THREE.BufferGeometry();
-    dustGeom.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
-    const dustMat = new THREE.PointsMaterial({
+    const dustGeom = new BufferGeometry();
+    dustGeom.setAttribute('position', new BufferAttribute(dustPos, 3));
+    const dustMat = new PointsMaterial({
       color: 0x94a3b8,
       size: 0.55,
       transparent: true,
       opacity: 0.26,
     });
-    scene.add(new THREE.Points(dustGeom, dustMat));
+    scene.add(new Points(dustGeom, dustMat));
 
     // 2. GPU InstancedMesh Pools (at most 4 draw calls for all nodes!)
     const familyMembers: Record<MeshFamily, number[]> = {
@@ -493,25 +524,25 @@ export default function Graph3DViewport({
       nodeFamilySlot.push({ family: fam, slot });
     });
 
-    const familyGeometries: Record<MeshFamily, THREE.BufferGeometry> = {
-      sphere: new THREE.IcosahedronGeometry(1, 3),
-      octahedron: new THREE.OctahedronGeometry(1, 0),
-      tetrahedron: new THREE.TetrahedronGeometry(1, 0),
-      dodecahedron: new THREE.DodecahedronGeometry(1, 0),
+    const familyGeometries: Record<MeshFamily, BufferGeometry> = {
+      sphere: new IcosahedronGeometry(1, 3),
+      octahedron: new OctahedronGeometry(1, 0),
+      tetrahedron: new TetrahedronGeometry(1, 0),
+      dodecahedron: new DodecahedronGeometry(1, 0),
     };
 
-    const instancedMeshes: Partial<Record<MeshFamily, THREE.InstancedMesh>> = {};
-    const raycastTargets: THREE.InstancedMesh[] = [];
+    const instancedMeshes: Partial<Record<MeshFamily, InstancedMesh>> = {};
+    const raycastTargets: InstancedMesh[] = [];
 
     (Object.keys(familyMembers) as MeshFamily[]).forEach((fam) => {
       const members = familyMembers[fam];
       if (members.length === 0) return;
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = new MeshStandardMaterial({
         color: 0xffffff,
         roughness: fam === 'octahedron' ? 0.22 : 0.32,
         metalness: fam === 'octahedron' ? 0.28 : 0.16,
       });
-      const mesh = new THREE.InstancedMesh(familyGeometries[fam], mat, members.length);
+      const mesh = new InstancedMesh(familyGeometries[fam], mat, members.length);
       mesh.userData = { family: fam };
       scene.add(mesh);
       instancedMeshes[fam] = mesh;
@@ -519,18 +550,18 @@ export default function Graph3DViewport({
     });
 
     // Crisp selection beacon ring that glides onto whichever node is selected.
-    const selectRingGeom = new THREE.RingGeometry(1.45, 1.72, 48);
-    const selectRingMat = new THREE.MeshBasicMaterial({
+    const selectRingGeom = new RingGeometry(1.45, 1.72, 48);
+    const selectRingMat = new MeshBasicMaterial({
       color: 0x38bdf8,
-      side: THREE.DoubleSide,
+      side: DoubleSide,
       transparent: true,
       opacity: 0.9,
     });
-    const selectRing = new THREE.Mesh(selectRingGeom, selectRingMat);
+    const selectRing = new Mesh(selectRingGeom, selectRingMat);
     selectRing.visible = false;
     scene.add(selectRing);
 
-    // 3. Single Merged Semantic Edge Buffer (THREE.LineSegments — 1 draw call!)
+    // 3. Single Merged Semantic Edge Buffer (LineSegments — 1 draw call!)
     const validEdges: EdgeSegmentMeta[] = [];
     for (const edge of edges) {
       const u = indexById.get(edge.source);
@@ -544,7 +575,7 @@ export default function Graph3DViewport({
         sourceId: edge.source,
         targetId: edge.target,
         relation: edge.relation,
-        baseColor: new THREE.Color(edgeHexColors[edge.relation] ?? 0x64748b),
+        baseColor: new Color(edgeHexColors[edge.relation] ?? 0x64748b),
         baseIntensity: isContainment ? 0.34 : 0.85,
       });
     }
@@ -552,27 +583,27 @@ export default function Graph3DViewport({
     const totalSegVerts = validEdges.length * CURVE_SEGMENTS * 2;
     const edgePosBuf = new Float32Array(Math.max(3, totalSegVerts * 3));
     const edgeColBuf = new Float32Array(Math.max(3, totalSegVerts * 3));
-    const edgeGeom = new THREE.BufferGeometry();
-    const edgePosAttr = new THREE.BufferAttribute(edgePosBuf, 3);
-    const edgeColAttr = new THREE.BufferAttribute(edgeColBuf, 3);
+    const edgeGeom = new BufferGeometry();
+    const edgePosAttr = new BufferAttribute(edgePosBuf, 3);
+    const edgeColAttr = new BufferAttribute(edgeColBuf, 3);
     edgeGeom.setAttribute('position', edgePosAttr);
     edgeGeom.setAttribute('color', edgeColAttr);
     edgeGeom.setDrawRange(0, totalSegVerts);
 
-    const edgeMat = new THREE.LineBasicMaterial({
+    const edgeMat = new LineBasicMaterial({
       vertexColors: true,
       transparent: true,
       opacity: 0.82,
     });
-    const edgeLines = new THREE.LineSegments(edgeGeom, edgeMat);
+    const edgeLines = new LineSegments(edgeGeom, edgeMat);
     scene.add(edgeLines);
 
-    const dummyObj = new THREE.Object3D();
-    const tmpColor = new THREE.Color();
-    const tmpMid = new THREE.Vector3();
-    const tmpPrev = new THREE.Vector3();
-    const tmpCurr = new THREE.Vector3();
-    const bgSlate = new THREE.Color(0x060b16);
+    const dummyObj = new Object3D();
+    const tmpColor = new Color();
+    const tmpMid = new Vector3();
+    const tmpPrev = new Vector3();
+    const tmpCurr = new Vector3();
+    const bgSlate = new Color(0x060b16);
 
     const rebuildEdgePositions = () => {
       let ptr = 0;
@@ -626,7 +657,7 @@ export default function Graph3DViewport({
       const lineage = focusedLineageRef.current;
       const progressGate = timelineRef.current / 100;
 
-      let selectedPos: THREE.Vector3 | null = null;
+      let selectedPos: Vector3 | null = null;
       let selectedScale = 1;
 
       for (let i = 0; i < nodes.length; i++) {
@@ -666,11 +697,11 @@ export default function Graph3DViewport({
         const isQuietOutlineSection =
           node.kind === 'Section' && equationSectionIds.size > 0 && !equationSectionIds.has(node.id);
         if (isSelected) {
-          tmpColor.lerp(new THREE.Color(0xffffff), 0.55);
+          tmpColor.lerp(new Color(0xffffff), 0.55);
           selectedPos = pos;
           selectedScale = baseR;
         } else if (isHovered) {
-          tmpColor.lerp(new THREE.Color(0xffffff), 0.3);
+          tmpColor.lerp(new Color(0xffffff), 0.3);
         } else if (!isScrubVisible || (lineage && !inLineage)) {
           tmpColor.lerp(bgSlate, 0.82);
         } else if (isQuietOutlineSection) {
@@ -739,17 +770,17 @@ export default function Graph3DViewport({
         if (p.x < minX) minX = p.x;
         if (p.x > maxX) maxX = p.x;
       }
-      const dist = THREE.MathUtils.clamp(maxR * 2.15, 28, 130);
+      const dist = MathUtils.clamp(maxR * 2.15, 28, 130);
       framingPresetsRef.current = {
-        overview: { target: new THREE.Vector3(0, 0, 0), theta: 0.62, phi: 1.15, radius: dist },
+        overview: { target: new Vector3(0, 0, 0), theta: 0.62, phi: 1.15, radius: dist },
         roots: {
-          target: new THREE.Vector3(minX * 0.55, 0, 0),
+          target: new Vector3(minX * 0.55, 0, 0),
           theta: -0.35,
           phi: 1.22,
           radius: Math.max(20, dist * 0.62),
         },
         canopy: {
-          target: new THREE.Vector3(maxX * 0.55, 4.5, 0),
+          target: new Vector3(maxX * 0.55, 4.5, 0),
           theta: 1.18,
           phi: 0.9,
           radius: Math.max(22, dist * 0.68),
@@ -841,8 +872,8 @@ export default function Graph3DViewport({
     const domElement = renderer.domElement;
     domElement.style.cursor = 'grab';
 
-    const raycaster = new THREE.Raycaster();
-    const pointerNdc = new THREE.Vector2(-10, -10);
+    const raycaster = new Raycaster();
+    const pointerNdc = new Vector2(-10, -10);
 
     const pickNodeUnderPointer = (clientX: number, clientY: number): number | null => {
       const rect = domElement.getBoundingClientRect();
@@ -881,8 +912,8 @@ export default function Graph3DViewport({
       }
     };
 
-    const panRight = new THREE.Vector3();
-    const panUp = new THREE.Vector3();
+    const panRight = new Vector3();
+    const panUp = new Vector3();
 
     const onPointerMove = (evt: PointerEvent) => {
       if (dragMode !== 'none') {
@@ -895,7 +926,7 @@ export default function Graph3DViewport({
         const orbit = orbitRef.current;
         if (dragMode === 'orbit') {
           orbit.desiredTheta -= dx * 0.0072;
-          orbit.desiredPhi = THREE.MathUtils.clamp(
+          orbit.desiredPhi = MathUtils.clamp(
             orbit.desiredPhi - dy * 0.0068,
             0.16,
             Math.PI - 0.16,
@@ -940,7 +971,7 @@ export default function Graph3DViewport({
       evt.preventDefault();
       const orbit = orbitRef.current;
       const factor = Math.exp(evt.deltaY * 0.0012);
-      orbit.desiredRadius = THREE.MathUtils.clamp(orbit.desiredRadius * factor, 10, 210);
+      orbit.desiredRadius = MathUtils.clamp(orbit.desiredRadius * factor, 10, 210);
     };
 
     const onClick = (evt: MouseEvent) => {
@@ -952,7 +983,7 @@ export default function Graph3DViewport({
         setFocusActive(true);
         const orbit = orbitRef.current;
         orbit.desiredTarget.copy(nodePositions[hitIdx]);
-        orbit.desiredRadius = THREE.MathUtils.clamp(
+        orbit.desiredRadius = MathUtils.clamp(
           framingPresetsRef.current.overview.radius * 0.56,
           16,
           64,
@@ -989,7 +1020,7 @@ export default function Graph3DViewport({
     resizeObserver.observe(container);
 
     // 7. Smooth 60 FPS Render & Label Projection Loop
-    const projVec = new THREE.Vector3();
+    const projVec = new Vector3();
     let animId = 0;
 
     const animate = () => {
@@ -1001,9 +1032,9 @@ export default function Graph3DViewport({
       }
 
       const damp = reducedMotionRef.current ? 1 : 0.1;
-      orbit.theta = THREE.MathUtils.lerp(orbit.theta, orbit.desiredTheta, damp);
-      orbit.phi = THREE.MathUtils.lerp(orbit.phi, orbit.desiredPhi, damp);
-      orbit.radius = THREE.MathUtils.lerp(orbit.radius, orbit.desiredRadius, damp);
+      orbit.theta = MathUtils.lerp(orbit.theta, orbit.desiredTheta, damp);
+      orbit.phi = MathUtils.lerp(orbit.phi, orbit.desiredPhi, damp);
+      orbit.radius = MathUtils.lerp(orbit.radius, orbit.desiredRadius, damp);
       orbit.target.lerp(orbit.desiredTarget, damp);
 
       const sinPhi = Math.sin(orbit.phi);
@@ -1087,7 +1118,7 @@ export default function Graph3DViewport({
       domElement.removeEventListener('click', onClick);
 
       scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
+        const mesh = obj as Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
         if (mesh.material) {
           if (Array.isArray(mesh.material)) {
