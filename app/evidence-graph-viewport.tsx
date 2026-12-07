@@ -58,6 +58,7 @@ import type {
   EvidenceEntityType,
   EvidenceRelationType,
 } from '@/lib/import-types';
+import './graph/flow-canvas.css';
 
 export {
   cleanFormula,

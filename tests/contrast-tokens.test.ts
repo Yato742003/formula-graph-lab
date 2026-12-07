@@ -5,6 +5,10 @@ const styles = readFileSync(
   new URL('../app/globals.css', import.meta.url),
   'utf8',
 );
+const flowStyles = readFileSync(
+  new URL('../app/graph/flow-canvas.css', import.meta.url),
+  'utf8',
+);
 const opsStyles = readFileSync(
   new URL('../app/ops/ops.css', import.meta.url),
   'utf8',
@@ -12,7 +16,7 @@ const opsStyles = readFileSync(
 
 function cssRule(selector: string): string {
   let declarations: string | undefined;
-  for (const match of styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  for (const match of `${styles}\n${flowStyles}`.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (match[1].split(',').some((candidate) => candidate.trim() === selector))
       declarations = match[2];
   }

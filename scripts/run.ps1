@@ -104,6 +104,29 @@ function Free-PortProcesses {
 }
 
 # --- RELIABLE PORT & HEALTH CHECK HELPERS (IPv4 + IPv6 Dual-stack) ---
+function Test-TcpEndpoint {
+    param([System.Net.IPAddress]$Address, [int]$Port, [int]$TimeoutMs = 250)
+    $client = $null
+    $asyncResult = $null
+    try {
+        $client = [System.Net.Sockets.TcpClient]::new($Address.AddressFamily)
+        $asyncResult = $client.BeginConnect($Address, $Port, $null, $null)
+        if ($asyncResult.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+            $client.EndConnect($asyncResult)
+            return $true
+        }
+    } catch { } finally {
+        if ($asyncResult) {
+            try { $asyncResult.AsyncWaitHandle.Close() } catch { }
+        }
+        if ($client) {
+            try { $client.Close() } catch { }
+            $client.Dispose()
+        }
+    }
+    return $false
+}
+
 function Test-PortListening {
     param([int]$Port, [int]$TimeoutMs = 250)
     # 1. Kiem tra qua NetTCPConnection (nhanh va ho tro ca IPv4/IPv6 listen sockets)
@@ -113,21 +136,10 @@ function Test-PortListening {
     }
 
     # 2. Thu ket noi truc tiep qua ca IPv4 loopback va IPv6 loopback
-    $endpoints = @(
-        [System.Net.IPAddress]::Loopback,
-        [System.Net.IPAddress]::IPv6Loopback
-    )
-    foreach ($addr in $endpoints) {
-        try {
-            $client = [System.Net.Sockets.TcpClient]::new($addr.AddressFamily)
-            $asyncResult = $client.BeginConnect($addr, $Port, $null, $null)
-            if ($asyncResult.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
-                $client.EndConnect($asyncResult)
-                $client.Close()
-                return $true
-            }
-            $client.Close()
-        } catch { }
+    foreach ($addr in @([System.Net.IPAddress]::Loopback, [System.Net.IPAddress]::IPv6Loopback)) {
+        if (Test-TcpEndpoint -Address $addr -Port $Port -TimeoutMs $TimeoutMs) {
+            return $true
+        }
     }
     return $false
 }
@@ -173,6 +185,43 @@ function Wait-ForPort {
     return $false
 }
 
+function Test-HttpEndpoint {
+    param([string]$Url, [int]$TimeoutSec = 3)
+    $uri = [System.Uri]$Url
+    $port = if ($uri.Port -gt 0) { $uri.Port } elseif ($uri.Scheme -eq 'https') { 443 } else { 80 }
+    # Probe open loopback families explicitly to avoid .NET IPv6->IPv4 2s SYN timeouts on Windows.
+    $targets = @()
+    if ($uri.Scheme -eq 'http' -and $uri.Host -in @('localhost', '127.0.0.1', '::1', '[::1]')) {
+        if ($uri.Host -in @('localhost', '::1', '[::1]') -and (Test-TcpEndpoint -Address ([System.Net.IPAddress]::IPv6Loopback) -Port $port -TimeoutMs 150)) {
+            $targets += "http://[::1]:$port$($uri.PathAndQuery)"
+        }
+        if ($uri.Host -in @('localhost', '127.0.0.1') -and (Test-TcpEndpoint -Address ([System.Net.IPAddress]::Loopback) -Port $port -TimeoutMs 150)) {
+            $targets += "http://127.0.0.1:$port$($uri.PathAndQuery)"
+        }
+    } else {
+        $targets = @($Url)
+    }
+    foreach ($target in $targets) {
+        try {
+            $params = @{
+                Uri                = $target
+                UseBasicParsing    = $true
+                TimeoutSec         = $TimeoutSec
+                MaximumRedirection = 0
+                ErrorAction        = 'Stop'
+            }
+            if ($uri.Host -eq 'localhost') {
+                $params.Headers = @{ Host = $uri.Authority }
+            }
+            $resp = Invoke-WebRequest @params
+            if ($resp -and $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400) {
+                return $true
+            }
+        } catch { }
+    }
+    return $false
+}
+
 function Wait-ForHttp {
     param(
         [string[]]$Urls,
@@ -189,13 +238,10 @@ function Wait-ForHttp {
             return $false
         }
         foreach ($url in $Urls) {
-            try {
-                $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
-                if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400) {
-                    Write-Host " [San sang!]" -ForegroundColor Green
-                    return $true
-                }
-            } catch { }
+            if (Test-HttpEndpoint -Url $url -TimeoutSec 3) {
+                Write-Host " [San sang!]" -ForegroundColor Green
+                return $true
+            }
         }
         Write-Host -NoNewline "."
         Start-Sleep -Milliseconds 800
@@ -531,7 +577,7 @@ Write-Success "Backend chay an truc tiep qua Python (PID: $($beProc.Id)); log: .
 $beHealthUrls = @("http://127.0.0.1:$ApiPort/health", "http://localhost:$ApiPort/health")
 $beReady = Wait-ForHttp -Urls $beHealthUrls -TimeoutSeconds $(if ($WithSandbox) { 300 } else { 45 }) -ServiceName "Backend API" -Process $beProc
 if (-not $beReady) {
-    Write-ErrorMsg "Backend API chua phan hoi tren port 8000."
+    Write-ErrorMsg "Backend API chua phan hoi tren port $ApiPort."
     Show-RecentLog -FilePath $beErrLog -LineCount 15
 } else {
     Write-Success "Backend API da san sang phuc vu tai http://127.0.0.1:$ApiPort"
@@ -564,16 +610,13 @@ $fePid = $null
 
 # ponytail: reuse running healthy Frontend if port 3000 alive, ceiling: single-tenant dev, upgrade: explicit -Restart flag.
 if (-not $Restart -and (Test-PortListening -Port 3000)) {
-    try {
-        $resp = Invoke-WebRequest -Uri "http://localhost:3000" -UseBasicParsing -TimeoutSec 3 -ErrorAction SilentlyContinue
-        if ($resp -and $resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400) {
-            $feReady = $true
-            if (Test-Path $VinextLock) {
-                try { $fePid = (Get-Content $VinextLock -Raw | ConvertFrom-Json).pid } catch { }
-            }
-            Write-Success "Frontend UI da san sang tu truoc tai http://localhost:3000 $(if ($fePid) { "(PID: $fePid)" }) (Bo qua khoi dong lai nho Vite HMR)."
+    if (Test-HttpEndpoint -Url "http://localhost:3000" -TimeoutSec 3) {
+        $feReady = $true
+        if (Test-Path $VinextLock) {
+            try { $fePid = (Get-Content $VinextLock -Raw | ConvertFrom-Json).pid } catch { }
         }
-    } catch { }
+        Write-Success "Frontend UI da san sang tu truoc tai http://localhost:3000 $(if ($fePid) { "(PID: $fePid)" }) (Bo qua khoi dong lai nho Vite HMR)."
+    }
 }
 
 if (-not $feReady) {
@@ -609,9 +652,10 @@ if (-not $feReady) {
     $feReady = Wait-ForPort -Port 3000 -TimeoutSeconds 240 -ServiceName "Frontend UI (Port 3000)" -Process $feProc -OutLogPath $feOutLog
     if (-not $feReady -and ($feProc -and $feProc.HasExited)) {
         Write-Step "RETRY" "Khoi dong lai Frontend (retry sau lan scan dependencies dau tien)..."
+        Remove-Item $VinextLock -Force -ErrorAction SilentlyContinue
         $feProc = Start-Process -FilePath "node" -ArgumentList $nodeArgs -WorkingDirectory $ProjectRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput $feOutLog -RedirectStandardError $feErrLog
         $fePid = $feProc.Id
-        $feReady = Wait-ForPort -Port 3000 -TimeoutSeconds 60 -ServiceName "Frontend UI (Port 3000)" -Process $feProc -OutLogPath $feOutLog
+        $feReady = Wait-ForPort -Port 3000 -TimeoutSeconds 120 -ServiceName "Frontend UI (Port 3000)" -Process $feProc -OutLogPath $feOutLog
     }
     if (-not $feReady) {
         Write-ErrorMsg "Frontend UI chua mo port 3000 sau thoi gian cho hoac da bi ngat."
@@ -675,7 +719,7 @@ Write-Host ""
 Write-Host "==========================================================================" -ForegroundColor DarkCyan
 Write-Host "  He thong dang giam sat cac tien trinh nen (Nhan Ctrl+C de dung):" -ForegroundColor White
 Write-Host "    [O] : Mo Frontend tren trinh duyet" -ForegroundColor Yellow
-Write-Host "    [D] : Mo Local Swagger Docs (localhost:8000/docs)" -ForegroundColor Cyan
+Write-Host "    [D] : Mo Local Swagger Docs (localhost:$ApiPort/docs)" -ForegroundColor Cyan
 if (-not $NoNgrok) {
 Write-Host "    [G] : Mo Public Swagger Docs ($PublicGraphUrl/docs)" -ForegroundColor Magenta
 }

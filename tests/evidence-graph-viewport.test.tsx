@@ -115,7 +115,7 @@ describe('EvidenceGraphViewport', () => {
 
   it('keeps graph controls and labels usable at 200% text zoom', () => {
     const css = readFileSync(
-      resolve(process.cwd(), 'app/globals.css'),
+      resolve(process.cwd(), 'app/graph/flow-canvas.css'),
       'utf8',
     );
 
@@ -149,7 +149,7 @@ describe('EvidenceGraphViewport', () => {
     expect(html).toContain('Attention');
 
     const css = readFileSync(
-      resolve(process.cwd(), 'app/globals.css'),
+      resolve(process.cwd(), 'app/graph/flow-canvas.css'),
       'utf8',
     );
     expect(css).toMatch(/\.flow-evidence-node \.node-latex-math\s*\{[^}]*overflow-x:\s*auto/);
@@ -304,7 +304,7 @@ describe('EvidenceGraphViewport', () => {
 
   it('defines CSS styles for collapsible minimap', () => {
     const css = readFileSync(
-      resolve(process.cwd(), 'app/globals.css'),
+      resolve(process.cwd(), 'app/graph/flow-canvas.css'),
       'utf8',
     );
     expect(css).toMatch(/\.minimap-panel\s*\{/);
@@ -344,12 +344,16 @@ describe('EvidenceGraphViewport', () => {
   });
 
   it('defines CSS styles for fullscreen graph shell and collapsible panels', () => {
+    const flowCss = readFileSync(
+      resolve(process.cwd(), 'app/graph/flow-canvas.css'),
+      'utf8',
+    );
     const css = readFileSync(
       resolve(process.cwd(), 'app/globals.css'),
       'utf8',
     );
-    expect(css).toMatch(/\.persisted-graph-shell\.is-fullscreen\s*\{/);
-    expect(css).toMatch(/\.fullscreen-toggle-btn\s*\{/);
+    expect(flowCss).toMatch(/\.persisted-graph-shell\.is-fullscreen\s*\{/);
+    expect(flowCss).toMatch(/\.fullscreen-toggle-btn\s*\{/);
     expect(css).toMatch(/\.research-grid\.is-left-collapsed\s*\{/);
     expect(css).toMatch(/\.research-grid\.is-right-collapsed\s*\{/);
     expect(css).toMatch(/\.source-panel\.is-collapsed/);

@@ -468,3 +468,69 @@ def test_benchmark_rust_vs_python_speedup(monkeypatch: pytest.MonkeyPatch) -> No
         f"\n[benchmark] E-Graph saturated matrix/transpose: "
         f"rust={rust_ms:.3f}ms python={py_ms:.3f}ms speedup={speedup:.2f}x"
     )
+
+
+def test_benchmark_rust_vs_python_deep_saturation(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Larger multi-term scalar + distributive/associative/transpose/log identity saturating >400
+    # e-classes and >1000 e-nodes within max_iterations=12, max_nodes=2000.
+    lhs = parse_formula(
+        r"(\log(\frac{p \cdot q}{r} \cdot \exp(s)) + (u + v)w)"
+        r"(\mathbf{A}(\mathbf{B} + \mathbf{C}) + \mathbf{D}\mathbf{E})^T"
+    ).root
+    rhs = parse_formula(
+        r"(\log(p) + \log(q) - \log(r) + s + w \cdot u + w \cdot v)"
+        r"((\mathbf{B}^T + \mathbf{C}^T)\mathbf{A}^T + \mathbf{E}^T\mathbf{D}^T)"
+    ).root
+    assumptions = {
+        **{m: {"category": "matrix", "domain": "real"} for m in ("A", "B", "C", "D", "E")},
+        **{name: {"category": "scalar", "domain": "positive"} for name in ("p", "q", "r")},
+        **{name: {"category": "scalar", "domain": "real"} for name in ("s", "u", "v", "w")},
+    }
+
+    # Warm up one-time engine/clock initialization for both backends before timing.
+    results: dict[str, tuple[dict[str, object] | None, float]] = {}
+    for backend in ("rust", "python"):
+        _check_with_backend(
+            backend,
+            lhs,
+            rhs,
+            monkeypatch=monkeypatch,
+            symbol_assumptions=assumptions,
+            max_iterations=12,
+            max_nodes=2_000,
+        )
+        t0 = time.perf_counter()
+        res: dict[str, object] | None = None
+        for _ in range(10):
+            res = _check_with_backend(
+                backend,
+                lhs,
+                rhs,
+                monkeypatch=monkeypatch,
+                symbol_assumptions=assumptions,
+                max_iterations=12,
+                max_nodes=2_000,
+            )
+        results[backend] = (res, ((time.perf_counter() - t0) / 10.0) * 1000.0)
+
+    rust_res, rust_ms = results["rust"]
+    py_res, py_ms = results["python"]
+    assert rust_res is not None and rust_res["outcome"] == "supported"
+    assert py_res is not None and py_res["outcome"] == "supported"
+    assert validate_worker_result(json.dumps(rust_res).encode("utf-8")) == rust_res
+    assert validate_worker_result(json.dumps(py_res).encode("utf-8")) == py_res
+    assert math.isfinite(rust_ms) and math.isfinite(py_ms)
+
+    rust_witness = rust_res["witness"]
+    assert isinstance(rust_witness, dict)
+    eclasses = rust_witness["eclasses"]
+    enodes = rust_witness["enodes"]
+    assert isinstance(eclasses, int) and eclasses > 200
+    assert isinstance(enodes, int) and enodes > 500
+
+    speedup = py_ms / max(rust_ms, 1e-6)
+    print(
+        f"\n[benchmark] E-Graph deep saturation: "
+        f"rust={rust_ms:.3f}ms python={py_ms:.3f}ms speedup={speedup:.2f}x "
+        f"(eclasses={eclasses}, enodes={enodes})"
+    )

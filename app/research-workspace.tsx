@@ -44,9 +44,7 @@ import {
 import type { GraphViewportEdge, GraphViewportNode } from '@/app/evidence-graph-viewport';
 import { Button } from '@/components/ui/button';
 import type {
-  EvidenceGraphSnapshotResponse,
   EvidenceSearchHit,
-  EvidenceSearchResponse,
   WorkspaceImportResponse,
 } from '@/lib/import-types';
 import { normalizeArxivHtmlUrl, PaperUrlError } from '@/lib/paper-url';
@@ -57,14 +55,12 @@ import {
   buildEvidenceInspector,
   demoInspector,
   formulaAnalysisFromPayload,
-  graphErrorMessage,
   graphNodeExpression,
   graphNodeLabel,
   graphNodeMeta,
   importErrorMessage,
   isRecord,
   payloadString,
-  searchErrorMessage,
 } from './workspace/helpers';
 import { PaperSourcesSidebar } from './workspace/paper-sources-sidebar';
 import {
@@ -75,6 +71,8 @@ import {
   SpecWalkthroughCard,
 } from './workspace/stage-walkthroughs';
 import type { ResearchWorkspaceProps } from './workspace/types';
+import { useEvidenceSearch } from './workspace/use-evidence-search';
+import { usePaperGraphLoader } from './workspace/use-paper-graph-loader';
 import { WorkspaceImportStrip } from './workspace/workspace-import-strip';
 import { WorkspaceSearchDialog } from './workspace/workspace-search-dialog';
 
@@ -95,13 +93,6 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   const [imported, setImported] = useState<WorkspaceImportResponse | null>(
     null,
   );
-  const [graphSnapshot, setGraphSnapshot] =
-    useState<EvidenceGraphSnapshotResponse | null>(null);
-  const [isGraphLoading, setIsGraphLoading] = useState(false);
-  const [graphNotice, setGraphNotice] = useState('Loading saved evidence…');
-  const [graphFailure, setGraphFailure] = useState<string | null>(null);
-  const graphLoadTarget = useRef<{ id: string; version?: number } | undefined>(undefined);
-  const loadedPaperRef = useRef<{ id: string; version?: number } | null>(null);
   const [selectedSearchHit, setSelectedSearchHit] =
     useState<EvidenceSearchHit | null>(null);
   const [localTex, setLocalTex] = useState(false);
@@ -112,14 +103,32 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   const [notice, setNotice] = useState(
     'Curated demo · import an arXiv HTML paper to replace it',
   );
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResult, setSearchResult] =
-    useState<EvidenceSearchResponse | null>(null);
-  const [searchNotice, setSearchNotice] = useState(
-    'Search exact symbols, concepts, claims, and neighboring evidence',
-  );
+  const {
+    graphSnapshot,
+    isGraphLoading,
+    graphNotice,
+    graphFailure,
+    graphLoadTarget,
+    loadPersistedGraph,
+    switchActivePaper,
+  } = usePaperGraphLoader({
+    workspaceParams,
+    setSelectedId,
+    setSelectedSearchHit,
+    setNotice,
+    setPaperUrl,
+  });
+  const {
+    isSearchOpen,
+    setIsSearchOpen,
+    isSearching,
+    searchQuery,
+    setSearchQuery,
+    searchResult,
+    searchNotice,
+    runSearch,
+    handleSearch,
+  } = useEvidenceSearch();
   const isMobileViewport = useIsMobileViewport();
   const [leftCollapsedOverride, setLeftCollapsedOverride] = useState<boolean | null>(null);
   const isLeftCollapsed = leftCollapsedOverride ?? isMobileViewport;
@@ -163,18 +172,6 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
   >({});
   const [contractSyncTick, setContractSyncTick] = useState(0);
   const researchMoveRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!isSearchOpen) return;
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const dialog = document.getElementById('graph-search-panel') as HTMLDialogElement;
-    dialog.showModal();
-    document.getElementById('search-evidence-query')?.focus();
-    return () => {
-      dialog.close();
-      previousFocus?.focus();
-    };
-  }, [isSearchOpen]);
 
   const toggleZenMode = useCallback(() => {
     setIsZenMode((prev) => {
@@ -233,7 +230,7 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [toggleZenMode, isSearchOpen, selectedId, setIsLeftCollapsed, setIsRightCollapsed, isRightCollapsed, openInspector]);
+  }, [toggleZenMode, isSearchOpen, setIsSearchOpen, selectedId, setIsLeftCollapsed, setIsRightCollapsed, isRightCollapsed, openInspector]);
 
   useEffect(() => {
     if (!isImporting) return;
@@ -752,142 +749,6 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
     return () => controller.abort();
   }, [selectedEquationUuid, contractSyncTick]);
 
-  const loadPersistedGraph = useCallback(
-    async (
-      signal?: AbortSignal,
-      targetPaper?: { id: string; version?: number },
-    ): Promise<EvidenceGraphSnapshotResponse | undefined> => {
-      await Promise.resolve();
-      graphLoadTarget.current = targetPaper;
-      setIsGraphLoading(true);
-      setGraphFailure(null);
-      setGraphNotice('Loading saved evidence…');
-      try {
-        const searchParams = new URLSearchParams();
-        if (targetPaper) {
-          searchParams.set('paper_id', targetPaper.id);
-          if (targetPaper.version !== undefined) {
-            searchParams.set('version', String(targetPaper.version));
-          }
-        }
-        const query = targetPaper ? `?${searchParams.toString()}` : '';
-        const response = await fetch(`/api/graph${query}`, {
-          method: 'GET',
-          headers: { accept: 'application/json' },
-          signal,
-        });
-        const result =
-          (await response.json()) as Partial<EvidenceGraphSnapshotResponse> & {
-            code?: string;
-          };
-        if (!response.ok) {
-          setGraphFailure(response.status === 401 ? 'Session expired' : response.status === 503 || response.status === 502 ? `Service unavailable (${response.status})` : 'Graph cannot be loaded');
-          setGraphNotice(graphErrorMessage(result.code));
-          return undefined;
-        }
-        if (
-          !Array.isArray(result.nodes) ||
-          !Array.isArray(result.edges) ||
-          typeof result.truncated !== 'boolean' ||
-          !('paper' in result)
-        ) {
-          setGraphFailure('Invalid graph response');
-          setGraphNotice('The graph service returned an invalid snapshot');
-          return undefined;
-        }
-        const completed = result as EvidenceGraphSnapshotResponse;
-        setGraphSnapshot(completed);
-        loadedPaperRef.current = completed.paper
-          ? { id: completed.paper.paper_id, version: completed.paper.version ?? undefined }
-          : null;
-        if (completed.nodes.length > 0) {
-          setSelectedSearchHit(null);
-          const context = new URLSearchParams(window.location.search);
-          const requestedEquation = context.get('equation_id');
-          const selected = completed.nodes.find(node => node.uuid === requestedEquation) ??
-            completed.nodes.find(node => node.kind === 'Equation') ?? completed.nodes[0];
-          setSelectedId(selected.uuid);
-          if (completed.paper) {
-            const changedPaper = context.has('paper_id') && (
-              context.get('paper_id') !== completed.paper.paper_id ||
-              (context.has('paper_version') && context.get('paper_version') !== String(completed.paper.version))
-            );
-            graphLoadTarget.current = { id: completed.paper.paper_id, version: completed.paper.version ?? undefined };
-            syncWorkspaceContext({
-              paper_id: completed.paper.paper_id,
-              paper_version: completed.paper.version != null ? String(completed.paper.version) : null,
-              equation_id: selected.kind === 'Equation' ? selected.uuid : null,
-              ...(changedPaper ? { mapping_id: null, candidate_id: null, source_equation_id: null, target_equation_id: null } : {}),
-            });
-          }
-        }
-        setGraphNotice(
-          completed.paper
-            ? `${completed.nodes.length} saved nodes · ${completed.edges.length} relations${completed.truncated ? ' · display limited' : ''}`
-            : 'No saved graph yet · showing the curated demo',
-        );
-        return completed;
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          return undefined;
-        }
-        setGraphFailure(typeof navigator !== 'undefined' && !navigator.onLine ? 'Offline' : error instanceof TypeError ? 'Connection unavailable' : 'Graph cannot be loaded');
-        setGraphNotice('The saved graph is temporarily unavailable');
-        return undefined;
-      } finally {
-        setIsGraphLoading(false);
-      }
-    },
-    [],
-  );
-
-  const switchActivePaper = useCallback(
-    async (paperItem: CoverageView) => {
-      if (!paperItem.hasHtml) {
-        setNotice(
-          `arXiv:${paperItem.id} has metadata only — import its arXiv HTML source to inspect its graph.`,
-        );
-        return;
-      }
-      const match = paperItem.id.match(/^(.+?)v(\d+)$/);
-      const rawId = match ? match[1] : paperItem.id;
-      const rawVer = match ? parseInt(match[2], 10) : undefined;
-      setNotice(`Switching to paper ${rawId}…`);
-      const completed = await loadPersistedGraph(undefined, {
-        id: rawId,
-        version: rawVer,
-      });
-      if (completed?.paper) {
-        setPaperUrl(completed.paper.source_url);
-        setNotice(`Active paper: ${completed.paper.title} (arXiv:${completed.paper.paper_id})`);
-      } else {
-        setNotice(
-          `Could not switch to arXiv:${rawId}: no imported graph snapshot is available in this workspace.`,
-        );
-      }
-    },
-    [loadPersistedGraph],
-  );
-
-  const requestedPaperId = workspaceParams.get('paper_id');
-  const requestedPaperVersion = workspaceParams.get('paper_version');
-  useEffect(() => {
-    const version = requestedPaperVersion && /^[1-9]\d{0,5}$/.test(requestedPaperVersion)
-      ? Number(requestedPaperVersion) : undefined;
-    if (requestedPaperId && loadedPaperRef.current?.id === requestedPaperId &&
-      loadedPaperRef.current?.version === version &&
-      graphLoadTarget.current?.id === requestedPaperId &&
-      graphLoadTarget.current?.version === version) return;
-    const lifecycle = new AbortController();
-    const task = window.setTimeout(() => {
-      void loadPersistedGraph(lifecycle.signal, requestedPaperId ? { id: requestedPaperId, version } : undefined);
-    }, 0);
-    return () => {
-      window.clearTimeout(task);
-      lifecycle.abort();
-    };
-  }, [loadPersistedGraph, requestedPaperId, requestedPaperVersion]);
-
   useEffect(() => {
     const context = document.modelContext;
     if (!context?.registerTool) return;
@@ -990,66 +851,6 @@ export default function ResearchWorkspace({ user, stage, initialMode }: Research
       setIsImporting(false);
       setImportPhaseIdx(0);
     }
-  }
-
-  async function runSearch(cursor?: string) {
-    const query = searchQuery.replaceAll(/\s+/g, ' ').trim();
-    if (!query) {
-      setSearchNotice('Enter a formula symbol or a research concept');
-      return;
-    }
-    setIsSearching(true);
-    setSearchNotice(
-      cursor ? 'Loading the next evidence page…' : 'Ranking evidence…',
-    );
-    try {
-      const response = await fetch('/api/search', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          query,
-          limit: 8,
-          ...(cursor ? { cursor } : {}),
-        }),
-      });
-      const result =
-        (await response.json()) as Partial<EvidenceSearchResponse> & {
-          code?: string;
-        };
-      if (!response.ok) {
-        setSearchNotice(searchErrorMessage(result.code));
-        return;
-      }
-      if (
-        !Array.isArray(result.hits) ||
-        typeof result.semantic_available !== 'boolean'
-      ) {
-        setSearchNotice('Search stopped · invalid server response');
-        return;
-      }
-      const completed = result as EvidenceSearchResponse;
-      setSearchResult((current) =>
-        cursor && current
-          ? { ...completed, hits: [...current.hits, ...completed.hits] }
-          : completed,
-      );
-      setSearchNotice(
-        `${completed.hits.length} evidence matches · ${
-          completed.semantic_available
-            ? 'semantic + lexical + graph ranking'
-            : 'lexical + graph ranking'
-        }`,
-      );
-    } catch {
-      setSearchNotice('Workspace search is temporarily unavailable');
-    } finally {
-      setIsSearching(false);
-    }
-  }
-
-  function handleSearch(event: SyntheticEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void runSearch();
   }
 
   function selectSearchHit(hit: EvidenceSearchHit) {

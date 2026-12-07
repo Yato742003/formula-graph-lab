@@ -57,6 +57,7 @@ import {
   type LayoutEngineKind,
 } from '@/lib/graph-layout-wasm';
 import type { EvidenceEntityType, EvidenceRelationType } from '@/lib/import-types';
+import './graph/spatial-3d.css';
 
 type Graph3DViewportProps = {
   nodes: GraphViewportNode[];

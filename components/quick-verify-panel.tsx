@@ -9,6 +9,7 @@ import {
   type QuickContractSummary,
   type QuickVerifyVerdict,
 } from '@/lib/report-export';
+import './quick-verify-panel.css';
 
 export interface QuickVerifyPanelProps {
   equation: string;
