@@ -17,3 +17,7 @@ crates/fgl-egraph-rs/**/*.whl
 !Dockerfile
 !tests/
 !tests/sandbox_probe.py
+!app/routers/
+!app/routers/*.py
+!app/research_repo/
+!app/research_repo/*.py
