@@ -39,14 +39,27 @@ from starlette.responses import JSONResponse, Response
 
 from app.context_disambiguator import disambiguate_equation_context, synthesize_exploratory_reviews
 from app.evidence_store import Neo4jEvidenceStore
-from app.formula_ast import FormulaFormat, FormulaParseError, ast_node_count, parse_formula
+from app.formula_ast import (
+    FormulaFormat,
+    FormulaParseError,
+    ast_node_count,
+    parse_formula,
+)
+from app.inequality_checker import is_order_relation
 from app.lean_formalizer import audit_lean4_declaration, generate_lean4_export
+from app.lean_kernel import verify_lean4_proof
+from app.mcp_evidence_bridge import (
+    HybridSemanticSearchMux,
+    ingest_tex_for_mcp,
+    resolve_neo4j_mcp_config,
+)
 from app.mcp_oauth import (
     FormulaGraphOAuthProvider,
     build_transport_security,
     is_loopback_host,
 )
 from app.models import EvidenceSearchRequest
+from app.quantum_operators import extract_matrix_properties
 from app.sandbox import configured_image, run_sandbox, validate_worker_result
 from app.search import EvidenceSearchService, SearchCursorCodec
 from app.slt_opt import annotate_w3c_intent, build_slt
@@ -99,6 +112,13 @@ _ALLOWLISTED_ENV_FILE_KEYS = frozenset(
         "FGL_MCP_OAUTH_OWNER_SECRET",
         "FGL_MCP_OAUTH_SIGNING_SECRET",
         "FGL_MCP_OAUTH_STATE_FILE",
+        "FGL_MCP_ENABLE_EVIDENCE_WRITE",
+        "FGL_MCP_ENABLE_SEMANTIC_SEARCH",
+        "FGL_ENABLE_SEMANTIC_ENRICHMENT",
+        "FGL_LEAN_SANDBOX_IMAGE",
+        "FGL_LEAN_BIN",
+        "FGL_LEAN_PROJECT_DIR",
+        "FGL_ALLOW_LOCAL_LEAN",
     }
 )
 _DETERMINISTIC_REVIEW_TIME = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
@@ -126,6 +146,14 @@ class SymbolContractInput(BaseModel):
     shape: list[int | str] | None = Field(default=None, max_length=16)
     domain: SymbolDomain = "real"
     constraints: list[str] = Field(default_factory=list, max_length=16)
+    matrix_properties: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        description=(
+            "Optional matrix/operator properties for category='matrix': "
+            "hermitian, psd, pd, unitary, orthogonal, symmetric, density_matrix, tr_one."
+        ),
+    )
 
 
 class LeanAssumptionEntry(BaseModel):
@@ -240,12 +268,26 @@ def _build_caller_reviews(
         shape_tuple = tuple(spec.shape) if spec.shape is not None else None
         if shape_tuple is None and spec.category in {"scalar", "index"}:
             shape_tuple = ()
+        merged_constraints = list(spec.constraints)
+        if spec.matrix_properties:
+            if spec.category != "matrix":
+                raise ValueError(
+                    f"matrix_properties is only valid for category='matrix' ('{spec.name}')."
+                )
+            for raw_prop in spec.matrix_properties:
+                extracted = extract_matrix_properties([raw_prop])
+                if not extracted:
+                    raise ValueError(
+                        f"Unsupported matrix property {raw_prop!r} for '{spec.name}'."
+                    )
+                if raw_prop not in merged_constraints:
+                    merged_constraints.append(raw_prop)
         value = ReviewedContractValue(
             name=spec.name,
             category=spec.category,
             shape=shape_tuple,
             domain=spec.domain,
-            constraints=list(spec.constraints),
+            constraints=merged_constraints,
             scope=scope,
         )
         canonical = json.dumps(
@@ -442,6 +484,9 @@ def create_mcp_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     allow_local_subprocess: bool = False,
+    allow_evidence_write: bool = False,
+    enable_local_semantic_search: bool = False,
+    allow_local_lean: bool = False,
     allowed_hosts: list[str] | None = None,
     allowed_origins: list[str] | None = None,
     oauth_enabled: bool = False,
@@ -902,11 +947,48 @@ def create_mcp_server(
                 ),
             ),
         ] = True,
+        relation: Annotated[
+            Literal["=", "<", "<=", ">", ">="],
+            Field(
+                default="=",
+                description=(
+                    "Comparison relation between source_latex and target_latex/steps: "
+                    "'=' (default equivalence), '<', '<=', '>', or '>='."
+                ),
+            ),
+        ] = "=",
+        relational_assumptions: Annotated[
+            list[str] | None,
+            Field(
+                default=None,
+                max_length=16,
+                description=(
+                    "Optional multi-symbol scalar inequalities/assumptions, e.g. ['L * beta < 2', "
+                    "'T * gamma < t']."
+                ),
+            ),
+        ] = None,
         response_format: Annotated[
             ResponseFormat,
             Field(default="json", description="Output format: 'json' or 'markdown'."),
         ] = "json",
     ) -> str:
+        standalone_ineq = False
+        if steps is None and not target_latex:
+            try:
+                parsed_src = parse_formula(source_latex.strip())
+            except FormulaParseError:
+                parsed_src = None
+            if parsed_src is not None and is_order_relation(parsed_src.root) and relation == "=":
+                standalone_ineq = True
+            else:
+                return _error_payload(
+                    "fgl_verify_derivation",
+                    "MISSING_TARGET_OR_STEPS",
+                    "Provide either target_latex (single step), steps (1..8 steps), "
+                    "or a standalone inequality in source_latex.",
+                    response_format=response_format,
+                )
         if allow_auto_inferred and include_lean_export:
             return _error_payload(
                 "fgl_verify_derivation",
@@ -915,14 +997,16 @@ def create_mcp_server(
                 hint="Provide reviewed contracts with allow_auto_inferred=False to export Lean 4.",
                 response_format=response_format,
             )
-        if steps is None and not target_latex:
+        if include_lean_export and (relation != "=" or standalone_ineq):
             return _error_payload(
                 "fgl_verify_derivation",
-                "MISSING_TARGET_OR_STEPS",
-                "Provide either target_latex (single step) or steps (1..8 derivation steps).",
+                "LEAN_UNSUPPORTED_INEQUALITY",
+                "Lean 4 statement export currently supports equality derivation chains only.",
                 response_format=response_format,
             )
-        if steps is not None:
+        if standalone_ineq:
+            chain_targets = [""]
+        elif steps is not None:
             cleaned_steps = [s.strip() for s in steps if isinstance(s, str) and s.strip()]
             if not 1 <= len(cleaned_steps) <= MAX_CHAIN_STEPS:
                 return _error_payload(
@@ -961,6 +1045,8 @@ def create_mcp_server(
         if allow_auto_inferred:
             parsed_all = []
             for expr in chain_all:
+                if not expr:
+                    continue
                 with suppress(FormulaParseError):
                     parsed_all.append(parse_formula(expr))
             reviews, inferred_meta = synthesize_exploratory_reviews(
@@ -996,6 +1082,21 @@ def create_mcp_server(
 
         enable_ce = _allow_counterexample_sampling(reviews, find_counterexample)
         sym_constraints = _extract_symbol_constraints(reviews)
+        if relational_assumptions:
+            cleaned_rel = [
+                item.strip()
+                for item in relational_assumptions
+                if isinstance(item, str) and item.strip()
+            ]
+            if any(len(item) > 160 for item in cleaned_rel):
+                return _error_payload(
+                    "fgl_verify_derivation",
+                    "INVALID_RELATIONAL_ASSUMPTION",
+                    "Each relational_assumptions entry must be at most 160 characters.",
+                    response_format=response_format,
+                )
+            if cleaned_rel:
+                sym_constraints = {**(sym_constraints or {}), "_global": cleaned_rel}
         pairs = [(idx, chain_all[idx], chain_all[idx + 1]) for idx in range(len(chain_all) - 1)]
         step_checks: list = []
 
@@ -1021,6 +1122,7 @@ def create_mcp_server(
                     worker_runner=partial(_capture_runner, idx),
                     contract_reviews=reviews,
                     contract_review_scope=scope if reviews else None,
+                    relation=relation,
                     sample_counterexamples=enable_ce,
                     symbol_constraints=sym_constraints,
                 )
@@ -1035,12 +1137,14 @@ def create_mcp_server(
                     ],
                     "format": "latex",
                 }
+                if relation != "=":
+                    batch_payload["relation"] = relation
                 if "symbol_assumptions" in first_payload:
                     batch_payload["symbol_assumptions"] = first_payload["symbol_assumptions"]
                 if enable_ce and "symbol_assumptions" in first_payload:
                     batch_payload["sample_counterexamples"] = True
-                    if sym_constraints:
-                        batch_payload["symbol_constraints"] = sym_constraints
+                if sym_constraints:
+                    batch_payload["symbol_constraints"] = sym_constraints
                 batch_timeout_ms = min(30_000, max(timeout_ms, timeout_ms * len(batch_queue)))
                 raw_batch = worker_runner(batch_payload, timeout_ms=batch_timeout_ms)
                 if exec_mode == "local_bounded_subprocess":
@@ -1110,6 +1214,7 @@ def create_mcp_server(
                         worker_runner=worker_runner,
                         contract_reviews=reviews,
                         contract_review_scope=scope if reviews else None,
+                        relation=relation,
                         sample_counterexamples=enable_ce,
                         symbol_constraints=sym_constraints,
                     )
@@ -1122,16 +1227,39 @@ def create_mcp_server(
 
             step_obligations_summary: list[dict[str, object]] = []
             try:
+                from app.formula_ast import ParsedFormula as _ParsedFormula
+
                 p_lhs = parse_formula(lhs)
-                p_rhs = parse_formula(rhs)
+                if rhs == "" and is_order_relation(p_lhs.root):
+                    o_a = _ParsedFormula(
+                        root=p_lhs.root.children[0],
+                        free_variables=p_lhs.free_variables,
+                        bound_variables=p_lhs.bound_variables,
+                        symbols=p_lhs.symbols,
+                        source_format=p_lhs.source_format,
+                        syntax_hash=p_lhs.syntax_hash,
+                        canonical_hash=p_lhs.canonical_hash,
+                    )
+                    o_b = _ParsedFormula(
+                        root=p_lhs.root.children[1],
+                        free_variables=p_lhs.free_variables,
+                        bound_variables=p_lhs.bound_variables,
+                        symbols=p_lhs.symbols,
+                        source_format=p_lhs.source_format,
+                        syntax_hash=p_lhs.syntax_hash,
+                        canonical_hash=p_lhs.canonical_hash,
+                    )
+                else:
+                    o_a = p_lhs
+                    o_b = parse_formula(rhs)
                 if (
-                    ast_node_count(p_lhs.root) <= MAX_CHECK_AST_NODES
-                    and ast_node_count(p_rhs.root) <= MAX_CHECK_AST_NODES
+                    ast_node_count(o_a.root) <= MAX_CHECK_AST_NODES
+                    and ast_node_count(o_b.root) <= MAX_CHECK_AST_NODES
                 ):
-                    c_lhs = resolve_contracts_with_reviews(p_lhs, reviews, scope=scope)
-                    c_rhs = resolve_contracts_with_reviews(p_rhs, reviews, scope=scope)
-                    o_lhs = infer_domain_obligations(c_lhs, p_lhs)
-                    o_rhs = infer_domain_obligations(c_rhs, p_rhs)
+                    c_lhs = resolve_contracts_with_reviews(o_a, reviews, scope=scope)
+                    c_rhs = resolve_contracts_with_reviews(o_b, reviews, scope=scope)
+                    o_lhs = infer_domain_obligations(c_lhs, o_a)
+                    o_rhs = infer_domain_obligations(c_rhs, o_b)
                     d_lhs = discharge_domain_obligations_from_reviews(o_lhs, reviews, scope=scope)
                     d_rhs = discharge_domain_obligations_from_reviews(o_rhs, reviews, scope=scope)
                     a_lhs = assess_domain_obligations(o_lhs, d_lhs)
@@ -1419,12 +1547,175 @@ def create_mcp_server(
         return _format_output(payload, response_format)
 
     @server.tool(
+        name="fgl_verify_lean4_proof",
+        title="Verify a Lean 4 Theorem Proof in an Isolated or Opted-In Kernel",
+        description=(
+            "Audit statement fidelity first, then verify a complete proof or standalone Mathlib "
+            "tactics (ring, field_simp; ring, linarith, nlinarith, norm_num) inside an isolated "
+            "Lean 4 Docker sandbox (FGL_LEAN_SANDBOX_IMAGE) or explicitly opted-in local Lean 4 "
+            "binary (FGL_ALLOW_LOCAL_LEAN=true). Never reports PROVED without real exit-0 kernel "
+            "verification, zero sorryAx, and standard Lean axioms only."
+        ),
+        annotations=_READ_ONLY_LOCAL,
+    )
+    def fgl_verify_lean4_proof(
+        source_latex: Annotated[
+            str,
+            Field(min_length=1, max_length=20_000, description="Pinned source LaTeX expression."),
+        ],
+        target_latex: Annotated[
+            str,
+            Field(min_length=1, max_length=20_000, description="Pinned target LaTeX expression."),
+        ],
+        contracts: Annotated[
+            list[dict[str, object]],
+            Field(
+                min_length=1,
+                description="Accepted scalar/index symbol contracts for every free symbol.",
+            ),
+        ],
+        lean_code: Annotated[
+            str | None,
+            Field(
+                default=None,
+                max_length=65_536,
+                description=(
+                    "Optional Lean 4 declaration (if omitted, generates audited draft first)."
+                ),
+            ),
+        ] = None,
+        theorem_name: Annotated[
+            str,
+            Field(default="fgl_lemma", max_length=120, description="Lean theorem identifier."),
+        ] = "fgl_lemma",
+        standing_assumptions: Annotated[
+            list[LeanAssumptionEntry] | dict[str, str] | None,
+            Field(
+                default=None,
+                description="Optional standing assumptions in list or mapping format.",
+            ),
+        ] = None,
+        author_rulings: Annotated[
+            list[LeanAssumptionEntry] | dict[str, str] | None,
+            Field(
+                default=None,
+                description="Optional author rulings in list or mapping format.",
+            ),
+        ] = None,
+        candidate_tactics: Annotated[
+            list[str] | None,
+            Field(
+                default=None,
+                max_length=8,
+                description="Allowlisted tactics to test when proof contains a single sorry.",
+            ),
+        ] = None,
+        timeout_ms: Annotated[
+            int,
+            Field(default=15_000, ge=10, le=120_000, description="Kernel deadline in ms."),
+        ] = 15_000,
+        response_format: Annotated[
+            ResponseFormat,
+            Field(default="json", description="Output format: 'json' or 'markdown'."),
+        ] = "json",
+    ) -> str:
+        scope = "mcp:lean4"
+        try:
+            reviews = _build_caller_reviews(contracts, scope=scope)
+            standing_map = _normalize_assumption_mapping(standing_assumptions)
+            rulings_map = _normalize_assumption_mapping(author_rulings)
+        except (ValidationError, ValueError) as exc:
+            return _error_payload(
+                "fgl_verify_lean4_proof",
+                "INVALID_INPUT",
+                str(exc),
+                response_format=response_format,
+            )
+
+        tactics_tuple = (
+            tuple(candidate_tactics)
+            if candidate_tactics is not None
+            else ("ring", "field_simp; ring", "linarith", "nlinarith", "norm_num")
+        )
+        res = verify_lean4_proof(
+            lean_code=lean_code,
+            source_latex=source_latex,
+            target_latex=target_latex,
+            contract_reviews=reviews,
+            theorem_name=theorem_name,
+            standing_assumptions=standing_map,
+            author_rulings=rulings_map,
+            scope=scope,
+            candidate_tactics=tactics_tuple,
+            timeout_ms=timeout_ms,
+            allow_local_lean=allow_local_lean,
+        )
+        return _format_output(
+            {"tool": "fgl_verify_lean4_proof", **res.model_dump(mode="json")},
+            response_format,
+        )
+
+    @server.tool(
+        name="fgl_ingest_tex",
+        title="Controlled Workspace-Scoped .tex Ingestion into Neo4j",
+        description=(
+            "Ingest extracted sections and equations from a LaTeX source into Neo4j scoped "
+            "strictly to FGL_MCP_WORKSPACE_ID, preserving immutable source_sha256 provenance. "
+            "Fail-closed unless FGL_MCP_ENABLE_EVIDENCE_WRITE=true (or --allow-evidence-write) "
+            "and Neo4j connection environment variables are configured."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+    async def fgl_ingest_tex(
+        tex_source: Annotated[
+            str,
+            Field(min_length=1, max_length=524_288, description="Raw LaTeX source (max 512 KiB)."),
+        ],
+        title: Annotated[
+            str | None,
+            Field(default=None, max_length=300, description="Optional paper title override."),
+        ] = None,
+        filename: Annotated[
+            str | None,
+            Field(default=None, max_length=200, description="Optional source .tex filename."),
+        ] = None,
+        run_semantic_enrichment: Annotated[
+            bool,
+            Field(
+                default=False,
+                description=(
+                    "When True and FGL_ENABLE_SEMANTIC_ENRICHMENT=true + development + "
+                    "OPENAI_API_KEY, also populate Graphiti semantic episodes."
+                ),
+            ),
+        ] = False,
+        response_format: Annotated[
+            ResponseFormat,
+            Field(default="json", description="Output format: 'json' or 'markdown'."),
+        ] = "json",
+    ) -> str:
+        result = await ingest_tex_for_mcp(
+            tex_source,
+            title=title,
+            filename=filename,
+            allow_write=(True if allow_evidence_write else None),
+            run_semantic_enrichment=run_semantic_enrichment,
+        )
+        return _format_output({"tool": "fgl_ingest_tex", **result}, response_format)
+
+    @server.tool(
         name="fgl_search_evidence",
-        title="Read-Only Workspace-Scoped Neo4j Exact Evidence Search",
+        title="Read-Only Workspace-Scoped Neo4j Exact & Semantic Evidence Search",
         description=(
             "Search persisted exact evidence (equations, sections, papers) in Neo4j scoped "
-            "strictly to the configured workspace (FGL_MCP_WORKSPACE_ID). Fails closed with "
-            "actionable configuration guidance when Neo4j environment variables are not set."
+            "strictly to the configured workspace (FGL_MCP_WORKSPACE_ID), with optional parallel "
+            "local/Graphiti semantic ranking when enabled. Fails closed when Neo4j environment "
+            "variables are not set."
         ),
         annotations=_READ_ONLY_DB,
     )
@@ -1446,21 +1737,8 @@ def create_mcp_server(
             Field(default="json", description="Output format: 'json' or 'markdown'."),
         ] = "json",
     ) -> str:
-        neo4j_uri = os.getenv("NEO4J_URI", "").strip()
-        neo4j_user = os.getenv("NEO4J_USER", "").strip()
-        neo4j_password = os.getenv("NEO4J_PASSWORD", "").strip()
-        workspace_id = os.getenv("FGL_MCP_WORKSPACE_ID", "").strip()
-        missing = [
-            key
-            for key, val in (
-                ("NEO4J_URI", neo4j_uri),
-                ("NEO4J_USER", neo4j_user),
-                ("NEO4J_PASSWORD", neo4j_password),
-                ("FGL_MCP_WORKSPACE_ID", workspace_id),
-            )
-            if not val
-        ]
-        if missing:
+        config, missing = resolve_neo4j_mcp_config()
+        if config is None:
             missing_list = ", ".join(missing)
             return _error_payload(
                 "fgl_search_evidence",
@@ -1473,6 +1751,7 @@ def create_mcp_server(
                 response_format=response_format,
             )
 
+        workspace_id = config["workspace_id"]
         raw_secret = os.getenv("SEARCH_CURSOR_SECRET", "").strip()
         cursor_secret = (
             raw_secret
@@ -1480,15 +1759,21 @@ def create_mcp_server(
             else hashlib.sha256(f"fgl-mcp-cursor:{workspace_id}".encode()).hexdigest()
         )
         store = Neo4jEvidenceStore.connect(
-            neo4j_uri,
-            neo4j_user,
-            neo4j_password,
-            database=os.getenv("NEO4J_DATABASE") or "neo4j",
+            config["uri"],
+            config["user"],
+            config["password"],
+            database=config["database"],
+        )
+        mux = HybridSemanticSearchMux(
+            driver_or_store=store,
+            enable_local=(True if enable_local_semantic_search else None),
+            database=config["database"],
         )
         try:
             service = EvidenceSearchService(
                 repository=store,
                 cursor_codec=SearchCursorCodec(cursor_secret),
+                semantic_provider=mux.as_provider(),
             )
             req = EvidenceSearchRequest(
                 workspace_id=workspace_id,
@@ -1506,6 +1791,7 @@ def create_mcp_server(
                 response_format=response_format,
             )
         finally:
+            await mux.close()
             await store.close()
 
         payload: dict[str, object] = {
@@ -1623,6 +1909,31 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--allow-evidence-write",
+        action="store_true",
+        help=(
+            "Explicitly enable controlled Neo4j .tex ingestion via fgl_ingest_tex "
+            "(also reads FGL_MCP_ENABLE_EVIDENCE_WRITE=true)."
+        ),
+    )
+    parser.add_argument(
+        "--enable-local-semantic-search",
+        action="store_true",
+        help=(
+            "Explicitly enable zero-LLM local mathematical TF-IDF semantic search alongside "
+            "lexical search in fgl_search_evidence "
+            "(also reads FGL_MCP_ENABLE_SEMANTIC_SEARCH=true)."
+        ),
+    )
+    parser.add_argument(
+        "--allow-local-lean",
+        action="store_true",
+        help=(
+            "Explicitly allow opted-in local Lean 4 kernel subprocess execution when "
+            "FGL_LEAN_BIN is configured (also reads FGL_ALLOW_LOCAL_LEAN=true)."
+        ),
+    )
+    parser.add_argument(
         "--env-file",
         default=None,
         help=(
@@ -1653,6 +1964,13 @@ def main(argv: list[str] | None = None) -> int:
         host=args.host,
         port=port,
         allow_local_subprocess=args.allow_local_subprocess,
+        allow_evidence_write=bool(
+            args.allow_evidence_write or _truthy_env("FGL_MCP_ENABLE_EVIDENCE_WRITE")
+        ),
+        enable_local_semantic_search=bool(
+            args.enable_local_semantic_search or _truthy_env("FGL_MCP_ENABLE_SEMANTIC_SEARCH")
+        ),
+        allow_local_lean=bool(args.allow_local_lean or _truthy_env("FGL_ALLOW_LOCAL_LEAN")),
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
         oauth_enabled=oauth_enabled,

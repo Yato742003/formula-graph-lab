@@ -146,6 +146,38 @@ def symbolic_request_hash(
     ).encode("utf-8")).hexdigest()
 
 
+def _is_order_relation_node(node) -> bool:  # noqa: ANN001
+    return getattr(node, "kind", None) == "relation" and getattr(node, "value", None) in {
+        "lt",
+        "leq",
+        "gt",
+        "geq",
+    }
+
+
+def _euler_base_symbols_only(node) -> bool:  # noqa: ANN001
+    """Return True if every free symbol ``e`` appears only as base of ``e^{...}``."""
+    ok = True
+
+    def walk(cur, *, as_power_base: bool = False) -> None:  # noqa: ANN001
+        nonlocal ok
+        if not ok:
+            return
+        if cur.kind == "symbol" and cur.value == "e":
+            if not as_power_base:
+                ok = False
+            return
+        if cur.kind == "power" and len(cur.children) == 2:
+            walk(cur.children[0], as_power_base=True)
+            walk(cur.children[1], as_power_base=False)
+            return
+        for child in cur.children:
+            walk(child, as_power_base=False)
+
+    walk(node)
+    return ok
+
+
 def run_symbolic_check(
     formula_a: str,
     formula_b: str,
@@ -155,6 +187,7 @@ def run_symbolic_check(
     worker_runner: Callable | None = None,
     contract_reviews: Iterable[ContractReview] = (),
     contract_review_scope: str | None = None,
+    relation: Literal["=", "<", "<=", ">", ">="] = "=",
     sample_counterexamples: bool = False,
     symbol_constraints: dict[str, list[str]] | None = None,
 ) -> CheckResult:
@@ -170,9 +203,14 @@ def run_symbolic_check(
             formula_a, formula_b, source_format=source_format, timeout_ms=timeout_ms,
         ),
     }
+    standalone_ineq = False
     try:
         parsed_a = parse_formula(formula_a, source_format=source_format)
-        parsed_b = parse_formula(formula_b, source_format=source_format)
+        if formula_b == "" and _is_order_relation_node(parsed_a.root) and relation == "=":
+            standalone_ineq = True
+            parsed_b = parsed_a
+        else:
+            parsed_b = parse_formula(formula_b, source_format=source_format)
     except FormulaParseError as exc:
         return CheckResult(
             **base,
@@ -203,14 +241,44 @@ def run_symbolic_check(
     reviews = list(contract_reviews)
     if reviews and not contract_review_scope:
         raise ValueError("A source equation scope is required for reviewed contracts.")
-    contracts_a = resolve_contracts_with_reviews(
-        parsed_a, reviews, scope=contract_review_scope,
-    )
-    contracts_b = resolve_contracts_with_reviews(
-        parsed_b, reviews, scope=contract_review_scope,
-    )
-    _, errors_a = infer_expression_shape(contracts_a, parsed_a)
-    _, errors_b = infer_expression_shape(contracts_b, parsed_b)
+    if standalone_ineq:
+        lhs_parsed = ParsedFormula(
+            root=parsed_a.root.children[0],
+            free_variables=parsed_a.free_variables,
+            bound_variables=parsed_a.bound_variables,
+            symbols=parsed_a.symbols,
+            source_format=parsed_a.source_format,
+            syntax_hash=parsed_a.syntax_hash,
+            canonical_hash=parsed_a.canonical_hash,
+        )
+        rhs_parsed = ParsedFormula(
+            root=parsed_a.root.children[1],
+            free_variables=parsed_a.free_variables,
+            bound_variables=parsed_a.bound_variables,
+            symbols=parsed_a.symbols,
+            source_format=parsed_a.source_format,
+            syntax_hash=parsed_a.syntax_hash,
+            canonical_hash=parsed_a.canonical_hash,
+        )
+        contracts_a = resolve_contracts_with_reviews(
+            lhs_parsed, reviews, scope=contract_review_scope,
+        )
+        contracts_b = resolve_contracts_with_reviews(
+            rhs_parsed, reviews, scope=contract_review_scope,
+        )
+        _, errors_a = infer_expression_shape(contracts_a, lhs_parsed)
+        _, errors_b = infer_expression_shape(contracts_b, rhs_parsed)
+    else:
+        lhs_parsed = parsed_a
+        rhs_parsed = parsed_b
+        contracts_a = resolve_contracts_with_reviews(
+            parsed_a, reviews, scope=contract_review_scope,
+        )
+        contracts_b = resolve_contracts_with_reviews(
+            parsed_b, reviews, scope=contract_review_scope,
+        )
+        _, errors_a = infer_expression_shape(contracts_a, parsed_a)
+        _, errors_b = infer_expression_shape(contracts_b, parsed_b)
     if errors_a or errors_b:
         return _result(
             base,
@@ -222,10 +290,19 @@ def run_symbolic_check(
             domain="unsupported",
             error_code="ILL_TYPED",
         )
+    allow_euler_e = (relation != "=" or standalone_ineq) and (
+        _euler_base_symbols_only(parsed_a.root) and _euler_base_symbols_only(parsed_b.root)
+    )
     if (
-        _contracts_have_unknown_shape(contracts_a + contracts_b)
-        or _has_missing_symbol_coverage(parsed_a, contracts_a)
-        or _has_missing_symbol_coverage(parsed_b, contracts_b)
+        _contracts_have_unknown_shape(
+            contracts_a + contracts_b, allow_euler_e=allow_euler_e
+        )
+        or _has_missing_symbol_coverage(
+            lhs_parsed, contracts_a, allow_euler_e=allow_euler_e
+        )
+        or _has_missing_symbol_coverage(
+            rhs_parsed, contracts_b, allow_euler_e=allow_euler_e
+        )
     ):
         return _result(
             base,
@@ -238,8 +315,8 @@ def run_symbolic_check(
             error_code="UNRESOLVED_SHAPE",
         )
 
-    obligations_a = infer_domain_obligations(contracts_a, parsed_a)
-    obligations_b = infer_domain_obligations(contracts_b, parsed_b)
+    obligations_a = infer_domain_obligations(contracts_a, lhs_parsed)
+    obligations_b = infer_domain_obligations(contracts_b, rhs_parsed)
     discharged_a = discharge_domain_obligations_from_reviews(
         obligations_a, reviews, scope=contract_review_scope,
     )
@@ -280,12 +357,14 @@ def run_symbolic_check(
         "formula_b": formula_b,
         "format": source_format,
     }
+    if relation != "=":
+        worker_payload["relation"] = relation
     if symbol_assumptions:
         worker_payload["symbol_assumptions"] = symbol_assumptions
     if sample_counterexamples and symbol_assumptions:
         worker_payload["sample_counterexamples"] = True
-        if symbol_constraints:
-            worker_payload["symbol_constraints"] = symbol_constraints
+    if symbol_constraints:
+        worker_payload["symbol_constraints"] = symbol_constraints
     worker = (worker_runner or _run_worker_payload)(
         worker_payload,
         timeout_ms=timeout_ms,
@@ -353,27 +432,34 @@ def _result(
     )
 
 
-def _contracts_have_unknown_shape(contracts: list[object]) -> bool:
+def _contracts_have_unknown_shape(
+    contracts: list[object],
+    *,
+    allow_euler_e: bool = False,
+) -> bool:
     return any(
-        getattr(contract, "category", None) == "unknown"
-        or (
-            (shape := getattr(contract, "shape", None)) is not None
-            and any(dimension == "?" for dimension in shape)
+        not (allow_euler_e and getattr(contract, "name", None) == "e")
+        and (
+            getattr(contract, "category", None) == "unknown"
+            or (
+                (shape := getattr(contract, "shape", None)) is not None
+                and any(dimension == "?" for dimension in shape)
+            )
         )
         for contract in contracts
     )
 
 
-
-
-
 def _has_missing_symbol_coverage(
-    parsed: ParsedFormula, contracts: list[SymbolContract],
+    parsed: ParsedFormula,
+    contracts: list[SymbolContract],
+    *,
+    allow_euler_e: bool = False,
 ) -> bool:
     contract_names = {c.name for c in contracts}
     subscripts_by_base, bare_bases = collect_compound_subscript_coverage(parsed.root)
     for sym in parsed.free_variables:
-        if sym in contract_names:
+        if sym in contract_names or (allow_euler_e and sym == "e"):
             continue
         subs = subscripts_by_base.get(sym)
         if subs and sym not in bare_bases and subs.issubset(contract_names):

@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 from typing import Literal
@@ -20,6 +19,93 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.formula_ast import AstNode, ParsedFormula, ParsedSymbol, compound_subscript_name
+from app.scalar_constraints import (
+    _FORBIDDEN_CONSTRAINT_RE as _FORBIDDEN_CONSTRAINT_RE,
+)
+from app.scalar_constraints import (
+    _INTERVAL_CONSTRAINT_RE as _INTERVAL_CONSTRAINT_RE,
+)
+from app.scalar_constraints import (
+    _MAX_CONSTRAINT_AST_NODES as _MAX_CONSTRAINT_AST_NODES,
+)
+from app.scalar_constraints import (
+    _MAX_CONSTRAINT_CHARS as _MAX_CONSTRAINT_CHARS,
+)
+from app.scalar_constraints import (
+    _MAX_CONSTRAINTS_PER_SYMBOL as _MAX_CONSTRAINTS_PER_SYMBOL,
+)
+from app.scalar_constraints import (
+    _MAX_DOMAIN_INTEGER_BITS as _MAX_DOMAIN_INTEGER_BITS,
+)
+from app.scalar_constraints import (
+    _MAX_DOMAIN_INTEGER_EXPONENT as _MAX_DOMAIN_INTEGER_EXPONENT,
+)
+from app.scalar_constraints import (
+    _MAX_DOMAIN_LITERAL_CHARS as _MAX_DOMAIN_LITERAL_CHARS,
+)
+from app.scalar_constraints import (
+    _RELATION_SPLIT_RE as _RELATION_SPLIT_RE,
+)
+from app.scalar_constraints import (
+    _build_reparam_views as _build_reparam_views,
+)
+from app.scalar_constraints import (
+    _check_fraction as _check_fraction,
+)
+from app.scalar_constraints import (
+    _evaluate_domain_expression as _evaluate_domain_expression,
+)
+from app.scalar_constraints import (
+    _extract_single_symbol_name as _extract_single_symbol_name,
+)
+from app.scalar_constraints import (
+    _fraction_text as _fraction_text,
+)
+from app.scalar_constraints import (
+    _fraction_within_limits as _fraction_within_limits,
+)
+from app.scalar_constraints import (
+    _InvalidPredicateInput as _InvalidPredicateInput,
+)
+from app.scalar_constraints import (
+    _normalize_relation_ops as _normalize_relation_ops,
+)
+from app.scalar_constraints import (
+    _parse_constraint_flags as _parse_constraint_flags,
+)
+from app.scalar_constraints import (
+    _parse_rational_endpoint as _parse_rational_endpoint,
+)
+from app.scalar_constraints import (
+    _parse_structured_constraints as _parse_structured_constraints,
+)
+from app.scalar_constraints import (
+    _RelationConstraint as _RelationConstraint,
+)
+from app.scalar_constraints import (
+    _relations_are_contradictory as _relations_are_contradictory,
+)
+from app.scalar_constraints import (
+    _ScalarBound as _ScalarBound,
+)
+from app.scalar_constraints import (
+    _sympy_expr_to_fraction as _sympy_expr_to_fraction,
+)
+from app.scalar_constraints import (
+    _to_sympy_rational as _to_sympy_rational,
+)
+from app.scalar_constraints import (
+    _UnknownPredicateInput as _UnknownPredicateInput,
+)
+from app.scalar_constraints import (
+    _UnsupportedPredicateInput as _UnsupportedPredicateInput,
+)
+from app.scalar_constraints import (
+    build_symbol_assumptions as build_symbol_assumptions,
+)
+from app.scalar_constraints import (
+    latest_contract_reviews as latest_contract_reviews,
+)
 
 # The threshold is a review-routing hint only. It never creates a human review
 # or proves that a contract is mathematically valid.
@@ -66,9 +152,6 @@ DomainStatus = Literal[
     "unsupported",
 ]
 DOMAIN_PREDICATE_EVALUATOR_VERSION = "domain-predicate-evaluator.v2"
-_MAX_DOMAIN_LITERAL_CHARS = 128
-_MAX_DOMAIN_INTEGER_BITS = 4096
-_MAX_DOMAIN_INTEGER_EXPONENT = 64
 
 
 class DomainPredicateWitness(BaseModel):
@@ -212,19 +295,6 @@ class ContractReview(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("Contract review time must be timezone-aware.")
         return value
-
-
-def latest_contract_reviews(reviews: list[ContractReview]) -> list[ContractReview]:
-    """Resolve the current append-only decision for each symbol deterministically."""
-    latest: dict[str, ContractReview] = {}
-    for review in reviews:
-        current = latest.get(review.symbol_name)
-        if current is None or (review.reviewed_at, review.review_id) > (
-            current.reviewed_at,
-            current.review_id,
-        ):
-            latest[review.symbol_name] = review
-    return [latest[name] for name in sorted(latest)]
 
 
 def contract_review_state_hash(reviews: list[ContractReview]) -> str:
@@ -823,6 +893,43 @@ def _infer_node_shape(
         ]
         if (
             unwrapped_fn.kind == "symbol"
+            and unwrapped_fn.value in {"Tr", "tr"}
+            and len(arg_shapes) == 1
+        ):
+            fn_contract = contracts.get(unwrapped_fn.value)
+            if (
+                unwrapped_fn.attribute("role") == "function"
+                or fn_contract is None
+                or fn_contract.category not in {"scalar", "index", "vector", "matrix", "tensor"}
+            ):
+                arg_shape = arg_shapes[0]
+                if arg_shape is not None:
+                    if len(arg_shape) != 2:
+                        errors.append(
+                            ShapeError(
+                                message=(
+                                    f"Trace argument must be a 2D square matrix, got {arg_shape}."
+                                ),
+                                node_path=f"{path}.call[1]",
+                                symbols=_child_symbol_names(node.children[1]),
+                            )
+                        )
+                        return None
+                    if not _dimensions_compatible(arg_shape[0], arg_shape[1]):
+                        errors.append(
+                            ShapeError(
+                                message=(
+                                    "Trace requires a square matrix, "
+                                    f"got non-square shape {arg_shape}."
+                                ),
+                                node_path=f"{path}.call[1]",
+                                symbols=_child_symbol_names(node.children[1]),
+                            )
+                        )
+                        return None
+                return ()
+        if (
+            unwrapped_fn.kind == "symbol"
             and unwrapped_fn.value in _SHAPE_PRESERVING_FUNCTIONS
             and arg_shapes
         ):
@@ -855,6 +962,47 @@ def _infer_node_shape(
                 )
         return None
     if node.kind == "multiply":
+        if node.children:
+            first_fn = node.children[0]
+            while first_fn.kind == "style" and len(first_fn.children) == 1:
+                first_fn = first_fn.children[0]
+            if (
+                first_fn.kind == "symbol"
+                and first_fn.value in {"Tr", "tr"}
+                and first_fn.attribute("role") == "function"
+                and len(node.children) >= 2
+            ):
+                inner_node = (
+                    node.children[1]
+                    if len(node.children) == 2
+                    else AstNode("multiply", children=node.children[1:])
+                )
+                arg_shape = _infer_node_shape(inner_node, contracts, errors, f"{path}.trace_arg")
+                if arg_shape is not None:
+                    if len(arg_shape) != 2:
+                        errors.append(
+                            ShapeError(
+                                message=(
+                                    f"Trace argument must be a 2D square matrix, got {arg_shape}."
+                                ),
+                                node_path=f"{path}.trace_arg",
+                                symbols=_child_symbol_names(inner_node),
+                            )
+                        )
+                        return None
+                    if not _dimensions_compatible(arg_shape[0], arg_shape[1]):
+                        errors.append(
+                            ShapeError(
+                                message=(
+                                    "Trace requires a square matrix, "
+                                    f"got non-square shape {arg_shape}."
+                                ),
+                                node_path=f"{path}.trace_arg",
+                                symbols=_child_symbol_names(inner_node),
+                            )
+                        )
+                        return None
+                return ()
         child_shapes = [
             _infer_node_shape(child, contracts, errors, f"{path}.multiply[{index}]")
             for index, child in enumerate(node.children)
@@ -910,7 +1058,11 @@ def _infer_node_shape(
 
     if node.kind == "power" and len(node.children) == 2:
         base = _infer_node_shape(node.children[0], contracts, errors, f"{path}.base")
-        if node.attribute("operation") == "transpose" and base is not None and len(base) >= 2:
+        if (
+            node.attribute("operation") in {"transpose", "adjoint"}
+            and base is not None
+            and len(base) >= 2
+        ):
             return (*base[:-2], base[-1], base[-2])
         return base
 
@@ -1239,18 +1391,6 @@ def _domain_obligation(
     )
 
 
-class _UnknownPredicateInput(Exception):
-    pass
-
-
-class _UnsupportedPredicateInput(Exception):
-    pass
-
-
-class _InvalidPredicateInput(Exception):
-    pass
-
-
 def evaluate_domain_predicate(
     predicate: DomainPredicateKind,
     expression: AstNode,
@@ -1345,76 +1485,6 @@ def evaluate_domain_predicate(
         scope=scope,
         witness=witness,
     )
-
-
-def _evaluate_domain_expression(
-    node: AstNode,
-    bindings: Mapping[str, Fraction],
-) -> Fraction:
-    if node.kind == "number" and node.value is not None:
-        if len(node.value) > _MAX_DOMAIN_LITERAL_CHARS:
-            raise _UnsupportedPredicateInput
-        try:
-            value = Fraction(node.value)
-        except (ValueError, ZeroDivisionError) as exc:
-            raise _UnsupportedPredicateInput from exc
-        _check_fraction(value)
-        return value
-    if node.kind == "symbol" and node.value:
-        if node.value not in bindings:
-            raise _UnknownPredicateInput
-        return bindings[node.value]
-    if node.kind == "style" and len(node.children) == 1:
-        return _evaluate_domain_expression(node.children[0], bindings)
-    if node.kind == "negate" and len(node.children) == 1:
-        return -_evaluate_domain_expression(node.children[0], bindings)
-    if node.kind in {"add", "multiply"} and len(node.children) >= 2:
-        values = [_evaluate_domain_expression(child, bindings) for child in node.children]
-        value = Fraction(0 if node.kind == "add" else 1)
-        for item in values:
-            value = value + item if node.kind == "add" else value * item
-            _check_fraction(value)
-        return value
-    if node.kind == "divide" and len(node.children) == 2:
-        numerator = _evaluate_domain_expression(node.children[0], bindings)
-        denominator = _evaluate_domain_expression(node.children[1], bindings)
-        if denominator == 0:
-            raise _InvalidPredicateInput
-        value = numerator / denominator
-        _check_fraction(value)
-        return value
-    if node.kind == "power" and len(node.children) == 2:
-        base = _evaluate_domain_expression(node.children[0], bindings)
-        exponent = _evaluate_domain_expression(node.children[1], bindings)
-        if (
-            exponent.denominator != 1
-            or abs(exponent.numerator) > _MAX_DOMAIN_INTEGER_EXPONENT
-            or (base == 0 and exponent < 0)
-            or (base == 0 and exponent == 0)
-        ):
-            raise _UnsupportedPredicateInput
-        value = base ** exponent.numerator
-        _check_fraction(value)
-        return value
-    raise _UnsupportedPredicateInput
-
-
-def _check_fraction(value: Fraction) -> None:
-    if not _fraction_within_limits(value):
-        raise _UnsupportedPredicateInput
-
-
-def _fraction_within_limits(value: Fraction) -> bool:
-    return (
-        value.numerator.bit_length() <= _MAX_DOMAIN_INTEGER_BITS
-        and value.denominator.bit_length() <= _MAX_DOMAIN_INTEGER_BITS
-    )
-
-
-def _fraction_text(value: Fraction) -> str:
-    if value.denominator == 1:
-        return str(value.numerator)
-    return f"{value.numerator}/{value.denominator}"
 
 
 def _predicate_input_hash(
@@ -1601,453 +1671,6 @@ def detect_symbol_shadowing(
 # ── SymPy assumption mapping & symbolic domain obligation discharge ──
 
 
-_MAX_CONSTRAINTS_PER_SYMBOL = 32
-_MAX_CONSTRAINT_CHARS = 128
-_MAX_CONSTRAINT_AST_NODES = 24
-_FORBIDDEN_CONSTRAINT_RE = re.compile(r"__|[\n\r;`\"'$]")
-_INTERVAL_CONSTRAINT_RE = re.compile(
-    r"^\s*(.+?)\s*(?:\\in(?![A-Za-z])|∈)\s*([(\[])\s*([^,\]]+?)\s*,\s*([^)\]]+?)\s*([)\]])\s*$"
-)
-_RELATION_SPLIT_RE = re.compile(r"(<=|>=|!=|<|>)")
-
-
-@dataclass
-class _ScalarBound:
-    """Exact rational interval + excluded-point constraints for one scalar symbol."""
-
-    lower: Fraction | None = None
-    lower_strict: bool = False
-    upper: Fraction | None = None
-    upper_strict: bool = False
-    excluded: set[Fraction] = field(default_factory=set)
-    is_integer: bool = False
-
-    def tighten_lower(self, value: Fraction, *, strict: bool) -> None:
-        if self.lower is None or value > self.lower:
-            self.lower = value
-            self.lower_strict = strict
-        elif value == self.lower and strict:
-            self.lower_strict = True
-
-    def tighten_upper(self, value: Fraction, *, strict: bool) -> None:
-        if self.upper is None or value < self.upper:
-            self.upper = value
-            self.upper_strict = strict
-        elif value == self.upper and strict:
-            self.upper_strict = True
-
-    def finalize(self) -> None:
-        if self.lower is not None and not self.lower_strict and self.lower in self.excluded:
-            self.lower_strict = True
-        if self.upper is not None and not self.upper_strict and self.upper in self.excluded:
-            self.upper_strict = True
-        if self.is_integer:
-            if self.lower is not None:
-                if self.lower.denominator == 1:
-                    if self.lower_strict:
-                        self.lower = Fraction(self.lower.numerator + 1)
-                        self.lower_strict = False
-                else:
-                    # ceil(lower)
-                    q, r = divmod(self.lower.numerator, self.lower.denominator)
-                    self.lower = Fraction(q + (1 if r else 0))
-                    self.lower_strict = False
-                while self.lower in self.excluded:
-                    self.lower = Fraction(self.lower.numerator + 1)
-            if self.upper is not None:
-                if self.upper.denominator == 1:
-                    if self.upper_strict:
-                        self.upper = Fraction(self.upper.numerator - 1)
-                        self.upper_strict = False
-                else:
-                    # floor(upper)
-                    q = self.upper.numerator // self.upper.denominator
-                    self.upper = Fraction(q)
-                    self.upper_strict = False
-                while self.upper in self.excluded:
-                    self.upper = Fraction(self.upper.numerator - 1)
-
-    def is_empty(self) -> bool:
-        if self.lower is None or self.upper is None:
-            return False
-        if self.lower > self.upper:
-            return True
-        if self.lower == self.upper:
-            return self.lower_strict or self.upper_strict or self.lower in self.excluded
-        return False
-
-
-@dataclass(frozen=True)
-class _RelationConstraint:
-    lhs: object  # sympy.Expr
-    op: Literal[">", ">=", "<", "<=", "!="]
-    rhs: object  # sympy.Expr
-
-
-def _normalize_relation_ops(raw: str) -> str:
-    text = re.sub(r"\\leq(?![A-Za-z])|\\le(?![A-Za-z])|≤", " <= ", raw)
-    text = re.sub(r"\\geq(?![A-Za-z])|\\ge(?![A-Za-z])|≥", " >= ", text)
-    text = re.sub(r"\\neq(?![A-Za-z])|≠", " != ", text)
-    return text
-
-
-def _parse_rational_endpoint(
-    text: str,
-) -> tuple[Fraction | None, Literal["neg_inf", "pos_inf", "finite", "invalid"]]:
-    cleaned = text.strip()
-    if cleaned in {"-\\infty", "-inf", "-infinity", "-∞"}:
-        return None, "neg_inf"
-    if cleaned in {"\\infty", "+\\infty", "inf", "+inf", "infinity", "∞"}:
-        return None, "pos_inf"
-    from app.formula_ast import FormulaParseError, ast_node_count, parse_formula
-
-    try:
-        parsed = parse_formula(cleaned)
-    except FormulaParseError:
-        return None, "invalid"
-    if ast_node_count(parsed.root) > _MAX_CONSTRAINT_AST_NODES:
-        return None, "invalid"
-    try:
-        val = _evaluate_domain_expression(parsed.root, {})
-    except (
-        _UnknownPredicateInput,
-        _UnsupportedPredicateInput,
-        _InvalidPredicateInput,
-        ArithmeticError,
-    ):
-        return None, "invalid"
-    return val, "finite"
-
-
-def _extract_single_symbol_name(node: AstNode) -> str | None:
-    while node.kind == "style" and len(node.children) == 1:
-        node = node.children[0]
-    if node.kind == "symbol" and node.value:
-        return node.value
-    if node.kind == "subscript":
-        return compound_subscript_name(node)
-    return None
-
-
-def _sympy_expr_to_fraction(expr) -> Fraction | None:  # noqa: ANN001
-    import sympy
-
-    if getattr(expr, "free_symbols", None):
-        return None
-    if isinstance(expr, sympy.Rational):
-        frac = Fraction(int(expr.p), int(expr.q))
-        return frac if _fraction_within_limits(frac) else None
-    if isinstance(expr, sympy.Float):
-        # Convert finite decimal literals cleanly (e.g. 1.5 -> 3/2) without float drift.
-        try:
-            text = str(expr).rstrip("0").rstrip(".") if "." in str(expr) else str(expr)
-            if len(text) <= 24:
-                frac = Fraction(text)
-                return frac if _fraction_within_limits(frac) else None
-        except (ValueError, ZeroDivisionError):
-            return None
-    return None
-
-
-def _parse_structured_constraints(
-    reviews: list[ContractReview],
-    *,
-    scope: str | None = None,
-) -> tuple[dict[str, _ScalarBound], list[_RelationConstraint]]:
-    """Safely parse allowlisted scalar inequality, interval, and relational constraints.
-
-    Uses only ``parse_formula`` + ``ast_to_sympy`` (never ``eval`` or string ``sympify``).
-    Malformed or untrusted constraint strings are silently ignored (fail-closed).
-    """
-    import sympy
-
-    from app.formula_ast import FormulaParseError, ast_node_count, ast_to_sympy, parse_formula
-
-    bounds: dict[str, _ScalarBound] = {}
-    relations: list[_RelationConstraint] = []
-    accepted = [
-        r
-        for r in latest_contract_reviews(reviews)
-        if r.decision == "accepted"
-        and r.reviewed_contract is not None
-        and (scope is None or r.scope == scope)
-    ]
-
-    complex_symbols: set[str] = set()
-    plain_real_assumptions: dict[str, dict[str, object]] = {}
-    for review in accepted:
-        rc = review.reviewed_contract
-        assert rc is not None
-        if rc.category in {"scalar", "index"}:
-            if rc.domain == "complex":
-                complex_symbols.add(review.symbol_name)
-                plain_real_assumptions[review.symbol_name] = {
-                    "category": rc.category,
-                    "domain": "complex",
-                }
-            else:
-                plain_real_assumptions[review.symbol_name] = {
-                    "category": rc.category,
-                    "domain": "real",
-                }
-            b = bounds.setdefault(
-                review.symbol_name,
-                _ScalarBound(is_integer=(rc.domain == "integer")),
-            )
-            if rc.domain == "positive":
-                b.tighten_lower(Fraction(0), strict=True)
-            elif rc.domain == "non_negative":
-                b.tighten_lower(Fraction(0), strict=False)
-            flags = _parse_constraint_flags(review.symbol_name, rc.constraints)
-            if rc.domain != "complex":
-                if "positive" in flags:
-                    b.tighten_lower(Fraction(0), strict=True)
-                if "non_negative" in flags:
-                    b.tighten_lower(Fraction(0), strict=False)
-                if "negative" in flags:
-                    b.tighten_upper(Fraction(0), strict=True)
-            if "nonzero" in flags:
-                b.excluded.add(Fraction(0))
-            if "not_one" in flags:
-                b.excluded.add(Fraction(1))
-
-    def _record_pair(lhs_sym, op: Literal[">", ">=", "<", "<=", "!="], rhs_sym) -> None:  # noqa: ANN001
-        # Check single-symbol bound: s op c  or  c op s
-        lhs_free = lhs_sym.free_symbols
-        rhs_free = rhs_sym.free_symbols
-        all_free = lhs_free | rhs_free
-        all_names = {str(s) for s in all_free}
-        # Order inequalities (<, <=, >, >=) are undefined on complex scalars: ignore fail-closed.
-        if op != "!=" and (all_names & complex_symbols):
-            return
-        if len(all_free) == 1:
-            sym_obj = next(iter(all_free))
-            sym_name = str(sym_obj)
-            if sym_name in bounds:
-                diff = sympy.expand(lhs_sym - rhs_sym)
-                if diff.is_polynomial(sym_obj):
-                    poly = sympy.Poly(diff, sym_obj)
-                    if poly.degree() == 1:
-                        a_coeff = _sympy_expr_to_fraction(poly.nth(1))
-                        b_coeff = _sympy_expr_to_fraction(poly.nth(0))
-                        if a_coeff is not None and b_coeff is not None and a_coeff != 0:
-                            # a_coeff * s + b_coeff <op> 0  =>  s <eff_op> -b_coeff / a_coeff
-                            threshold = -b_coeff / a_coeff
-                            if _fraction_within_limits(threshold):
-                                flip = {">": "<", ">=": "<=", "<": ">", "<=": ">=", "!=": "!="}
-                                eff_op = flip[op] if a_coeff < 0 else op
-                                target_bound = bounds[sym_name]
-                                if eff_op == ">":
-                                    target_bound.tighten_lower(threshold, strict=True)
-                                elif eff_op == ">=":
-                                    target_bound.tighten_lower(threshold, strict=False)
-                                elif eff_op == "<":
-                                    target_bound.tighten_upper(threshold, strict=True)
-                                elif eff_op == "<=":
-                                    target_bound.tighten_upper(threshold, strict=False)
-                                elif eff_op == "!=":
-                                    target_bound.excluded.add(threshold)
-                                return
-        if all_free:
-            relations.append(_RelationConstraint(lhs=lhs_sym, op=op, rhs=rhs_sym))
-
-    for review in accepted:
-        rc = review.reviewed_contract
-        assert rc is not None
-        if rc.category not in {"scalar", "index"}:
-            continue
-        for raw in rc.constraints[:_MAX_CONSTRAINTS_PER_SYMBOL]:
-            if not isinstance(raw, str):
-                continue
-            stripped = raw.strip()
-            if not stripped or len(stripped) > _MAX_CONSTRAINT_CHARS:
-                continue
-            if _FORBIDDEN_CONSTRAINT_RE.search(stripped):
-                continue
-            # 1) Interval notation: e.g. \alpha \in (1, 2], p \in (0, 1)
-            interval_match = _INTERVAL_CONSTRAINT_RE.match(stripped)
-            if interval_match:
-                lhs_raw, lbr, lo_raw, hi_raw, rbr = interval_match.groups()
-                try:
-                    lhs_parsed = parse_formula(lhs_raw.strip())
-                except FormulaParseError:
-                    continue
-                sym_name = _extract_single_symbol_name(lhs_parsed.root)
-                if not sym_name or sym_name not in bounds or sym_name in complex_symbols:
-                    continue
-                lo_val, lo_kind = _parse_rational_endpoint(lo_raw)
-                hi_val, hi_kind = _parse_rational_endpoint(hi_raw)
-                if lo_kind == "invalid" or hi_kind == "invalid":
-                    continue
-                if lo_kind == "pos_inf" or hi_kind == "neg_inf":
-                    continue
-                if lo_kind == "finite" and lo_val is not None:
-                    bounds[sym_name].tighten_lower(lo_val, strict=(lbr == "("))
-                if hi_kind == "finite" and hi_val is not None:
-                    bounds[sym_name].tighten_upper(hi_val, strict=(rbr == ")"))
-                continue
-
-            # 2) Simple or chained inequalities: a > 1, 0 < p < 1, 1 < \alpha <= 2, x > y, x != y
-            normalized = _normalize_relation_ops(stripped)
-            tokens = _RELATION_SPLIT_RE.split(normalized)
-            if len(tokens) not in {3, 5}:
-                continue
-            # Reject if any segment is empty
-            segments = [tokens[i].strip() for i in range(0, len(tokens), 2)]
-            ops = [tokens[i] for i in range(1, len(tokens), 2)]
-            if any(not seg for seg in segments):
-                continue
-            parsed_exprs = []
-            valid_chain = True
-            for seg in segments:
-                try:
-                    p_seg = parse_formula(seg)
-                except FormulaParseError:
-                    valid_chain = False
-                    break
-                if ast_node_count(p_seg.root) > _MAX_CONSTRAINT_AST_NODES:
-                    valid_chain = False
-                    break
-                if p_seg.root.kind in {"equals", "relation"}:
-                    valid_chain = False
-                    break
-                try:
-                    s_expr = ast_to_sympy(p_seg.root, symbol_assumptions=plain_real_assumptions)
-                except FormulaParseError:
-                    valid_chain = False
-                    break
-                parsed_exprs.append(s_expr)
-            if not valid_chain:
-                continue
-            for idx, op_str in enumerate(ops):
-                _record_pair(parsed_exprs[idx], op_str, parsed_exprs[idx + 1])  # type: ignore[arg-type]
-
-    for b in bounds.values():
-        b.finalize()
-    return bounds, relations
-
-
-def _parse_constraint_flags(symbol_name: str, constraints: list[str]) -> set[str]:
-    """Deterministically parse allowlisted scalar domain constraint strings."""
-    flags: set[str] = set()
-    escaped = symbol_name.strip()
-    for raw in constraints:
-        norm = " ".join(raw.strip().lower().split())
-        if not norm:
-            continue
-        compact = norm.replace(" ", "")
-        if norm in {"nonzero", "non-zero", "non_zero", "!= 0", "\\neq 0"} or compact in {
-            f"{escaped.lower()}!=0",
-            f"{escaped.lower()}\\neq0",
-            f"{escaped.lower()}≠0",
-        }:
-            flags.add("nonzero")
-        elif norm in {"positive", "> 0"} or compact in {
-            f"{escaped.lower()}>0",
-            f"0<{escaped.lower()}",
-        }:
-            flags.add("positive")
-        elif norm in {"non_negative", "non-negative", "nonnegative", ">= 0"} or compact in {
-            f"{escaped.lower()}>=0",
-            f"{escaped.lower()}\\ge0",
-            f"{escaped.lower()}\\geq0",
-            f"0<={escaped.lower()}",
-        }:
-            flags.add("non_negative")
-        elif norm in {"negative", "< 0"} or compact in {
-            f"{escaped.lower()}<0",
-            f"0>{escaped.lower()}",
-        }:
-            flags.add("negative")
-        elif norm in {"not_one", "!= 1", "\\neq 1"} or compact in {
-            f"{escaped.lower()}!=1",
-            f"{escaped.lower()}\\neq1",
-            f"{escaped.lower()}≠1",
-        }:
-            flags.add("not_one")
-    return flags
-
-
-def build_symbol_assumptions(
-    reviews: list[ContractReview],
-    *,
-    scope: str | None = None,
-) -> dict[str, dict[str, object]]:
-    """Build allowlisted SymPy symbol assumptions strictly from accepted human reviews."""
-    assumptions: dict[str, dict[str, object]] = {}
-    bounds, _ = _parse_structured_constraints(reviews, scope=scope)
-    for review in latest_contract_reviews(reviews):
-        if review.decision != "accepted" or review.reviewed_contract is None:
-            continue
-        if scope is not None and review.scope != scope:
-            continue
-        contract = review.reviewed_contract
-        flags = _parse_constraint_flags(review.symbol_name, contract.constraints)
-        bound = bounds.get(review.symbol_name)
-        consistent_bound = bound if (bound is not None and not bound.is_empty()) else None
-        domain = contract.domain
-        implied_positive = (
-            "positive" in flags
-            or (
-                consistent_bound is not None
-                and consistent_bound.lower is not None
-                and (
-                    consistent_bound.lower > 0
-                    or (consistent_bound.lower == 0 and consistent_bound.lower_strict)
-                )
-            )
-        )
-        implied_nonneg = (
-            "non_negative" in flags
-            or (
-                consistent_bound is not None
-                and consistent_bound.lower is not None
-                and consistent_bound.lower >= 0
-            )
-        )
-        implied_negative = (
-            "negative" in flags
-            or (
-                consistent_bound is not None
-                and consistent_bound.upper is not None
-                and (
-                    consistent_bound.upper < 0
-                    or (consistent_bound.upper == 0 and consistent_bound.upper_strict)
-                )
-            )
-        )
-        implied_nonzero = (
-            "nonzero" in flags
-            or implied_positive
-            or implied_negative
-            or (consistent_bound is not None and Fraction(0) in consistent_bound.excluded)
-        )
-        # Never attach conflicting sign assumptions to a SymPy Symbol if bounds are contradictory.
-        if consistent_bound is None and bound is not None and bound.is_empty():
-            implied_positive = False
-            implied_nonneg = False
-            implied_negative = False
-            implied_nonzero = False
-        if implied_positive and domain in {"real", "non_negative"}:
-            domain = "positive"
-        elif implied_nonneg and domain == "real":
-            domain = "non_negative"
-        entry: dict[str, object] = {
-            "category": contract.category,
-            "domain": domain,
-        }
-        if implied_nonzero and not implied_positive:
-            entry["nonzero"] = True
-        if implied_negative and domain in {"real", "integer"}:
-            entry["negative"] = True
-        if implied_positive and domain == "integer":
-            entry["positive"] = True
-        elif implied_nonneg and domain == "integer":
-            entry["nonnegative"] = True
-        assumptions[review.symbol_name] = entry
-    return assumptions
-
-
 def format_reviewed_assumptions(
     reviews: list[ContractReview],
     *,
@@ -2065,6 +1688,9 @@ def format_reviewed_assumptions(
             parts.append("nonzero")
         if spec.get("negative"):
             parts.append("negative")
+        m_props = spec.get("matrix_properties")
+        if isinstance(m_props, list) and m_props:
+            parts.extend(str(p) for p in m_props)
         formatted.append(":".join(parts))
     return formatted
 
@@ -2090,7 +1716,27 @@ def _ast_node_from_dict(data: Mapping[str, object]) -> AstNode:
 
 
 _BUILTIN_MATH_FUNCTIONS = frozenset(
-    {"sqrt", "log", "ln", "exp", "sin", "cos", "tan", "abs", "floor", "ceil", "round"}
+    {
+        "sqrt",
+        "log",
+        "ln",
+        "exp",
+        "sin",
+        "cos",
+        "tan",
+        "sec",
+        "csc",
+        "cot",
+        "sinh",
+        "cosh",
+        "tanh",
+        "abs",
+        "floor",
+        "ceil",
+        "round",
+        "tr",
+        "Tr",
+    }
 )
 
 
@@ -2429,124 +2075,6 @@ def _sympy_check_predicate(
     return "unknown"
 
 
-def _to_sympy_rational(value: Fraction):  # noqa: ANN202
-    import sympy
-
-    return sympy.Rational(value.numerator, value.denominator)
-
-
-def _build_reparam_views(
-    expr,  # noqa: ANN001
-    bounds: Mapping[str, _ScalarBound],
-    relations: list[_RelationConstraint],
-) -> list[dict]:
-    """Build exact, sound SymPy reparameterization substitutions for constrained scalars.
-
-    Every substitution maps positive/nonnegative dummy variables onto the constrained domain
-    (e.g. ``a > c`` -> ``a = c + p`` with ``p > 0``; ``c1 < a <= c2`` -> ``(c1*v + c2*u)/(u+v)``
-    with ``u > 0, v >= 0``; ``x > y`` -> ``x = y + d`` with ``d > 0``).
-    """
-    import sympy
-
-    free_by_name = {str(s): s for s in getattr(expr, "free_symbols", set())}
-    if not free_by_name:
-        return []
-
-    views: list[dict] = []
-    # Primary interval/bound view
-    bound_subs: dict = {}
-    alt_upper_subs: dict = {}
-    for idx, (name, sym_obj) in enumerate(sorted(free_by_name.items())):
-        b = bounds.get(name)
-        if b is None:
-            continue
-        lo, hi = b.lower, b.upper
-        if lo is not None and hi is not None and lo < hi:
-            lo_r = _to_sympy_rational(lo)
-            hi_r = _to_sympy_rational(hi)
-            if b.lower_strict and b.upper_strict:
-                u = sympy.Symbol(f"_fgl_u_{idx}", real=True, positive=True)
-                v = sympy.Symbol(f"_fgl_v_{idx}", real=True, positive=True)
-                bound_subs[sym_obj] = (lo_r * v + hi_r * u) / (u + v)
-            elif b.lower_strict and not b.upper_strict:
-                u = sympy.Symbol(f"_fgl_u_{idx}", real=True, positive=True)
-                v = sympy.Symbol(f"_fgl_v_{idx}", real=True, nonnegative=True)
-                bound_subs[sym_obj] = (lo_r * v + hi_r * u) / (u + v)
-            elif not b.lower_strict and b.upper_strict:
-                u = sympy.Symbol(f"_fgl_u_{idx}", real=True, nonnegative=True)
-                v = sympy.Symbol(f"_fgl_v_{idx}", real=True, positive=True)
-                bound_subs[sym_obj] = (lo_r * v + hi_r * u) / (u + v)
-            else:
-                # Closed [lo, hi]: evaluate both lower-shift and upper-shift views separately.
-                p_lo = sympy.Symbol(f"_fgl_lo_{idx}", real=True, nonnegative=True)
-                p_hi = sympy.Symbol(f"_fgl_hi_{idx}", real=True, nonnegative=True)
-                bound_subs[sym_obj] = lo_r + p_lo
-                alt_upper_subs[sym_obj] = hi_r - p_hi
-        elif lo is not None and hi is not None and lo == hi:
-            bound_subs[sym_obj] = _to_sympy_rational(lo)
-        elif lo is not None:
-            lo_r = _to_sympy_rational(lo)
-            delta = (
-                sympy.Symbol(f"_fgl_lo_{idx}", real=True, positive=True)
-                if b.lower_strict
-                else sympy.Symbol(f"_fgl_lo_{idx}", real=True, nonnegative=True)
-            )
-            bound_subs[sym_obj] = lo_r + delta
-        elif hi is not None:
-            hi_r = _to_sympy_rational(hi)
-            delta = (
-                sympy.Symbol(f"_fgl_hi_{idx}", real=True, positive=True)
-                if b.upper_strict
-                else sympy.Symbol(f"_fgl_hi_{idx}", real=True, nonnegative=True)
-            )
-            bound_subs[sym_obj] = hi_r - delta
-
-    if bound_subs:
-        views.append(bound_subs)
-    if alt_upper_subs:
-        views.append({**bound_subs, **alt_upper_subs})
-
-    # Two-variable acyclic relational substitution view (e.g. x > y -> x = y + d, d > 0).
-    for r_idx, rel in enumerate(relations):
-        if rel.op not in {">", ">=", "<", "<="}:
-            continue
-        diff = sympy.expand(rel.lhs - rel.rhs)
-        rel_free = {str(s) for s in diff.free_symbols}
-        if not rel_free.issubset(free_by_name) or len(rel_free) != 2:
-            continue
-        strict = rel.op in {">", "<"}
-        # Normalize so pos_expr > 0 (or >= 0)
-        pos_expr = diff if rel.op in {">", ">="} else -diff
-        names = sorted(rel_free)
-        # Solve linearly for one of the two symbols if coefficient is +-1
-        for target_name in names:
-            target_plain = next(s for s in pos_expr.free_symbols if str(s) == target_name)
-            coeff = pos_expr.coeff(target_plain)
-            if coeff in (sympy.Integer(1), sympy.Integer(-1)):
-                other_part = sympy.simplify(pos_expr - coeff * target_plain)
-                # coeff * target + other_part > 0
-                delta = (
-                    sympy.Symbol(f"_fgl_rel_{r_idx}", real=True, positive=True)
-                    if strict
-                    else sympy.Symbol(f"_fgl_rel_{r_idx}", real=True, nonnegative=True)
-                )
-                # Map plain symbols in other_part to the expression's actual Symbol objects
-                remapped_other = other_part.subs(
-                    {
-                        s: free_by_name[str(s)]
-                        for s in other_part.free_symbols
-                        if str(s) in free_by_name
-                    }
-                )
-                replacement = (
-                    -remapped_other + delta if coeff == 1 else remapped_other - delta
-                )
-                views.append({free_by_name[target_name]: replacement})
-                break
-
-    return views
-
-
 def _factor_is_excluded_nonzero(
     factor_expr,  # noqa: ANN001
     bounds: Mapping[str, _ScalarBound],
@@ -2584,33 +2112,6 @@ def _factor_is_excluded_nonzero(
                     return True
             except Exception:
                 continue
-    return False
-
-
-def _relations_are_contradictory(
-    relations: list[_RelationConstraint],
-    relevant_names: set[str],
-) -> bool:
-    """Detect direct opposing relational constraints (e.g. ``x > y`` and ``y >= x``)."""
-    import sympy
-
-    # Normalize each order relation to (expr, strict) meaning expr > 0 or expr >= 0.
-    normalized: list[tuple[object, bool]] = []
-    for rel in relations:
-        if rel.op not in {">", ">=", "<", "<="}:
-            continue
-        diff = sympy.expand(rel.lhs - rel.rhs)
-        r_names = {str(s) for s in diff.free_symbols}
-        if not r_names or not (r_names & relevant_names):
-            continue
-        if rel.op in {">", ">="}:
-            normalized.append((diff, rel.op == ">"))
-        else:
-            normalized.append((sympy.expand(-diff), rel.op == "<"))
-    for i, (e1, s1) in enumerate(normalized):
-        for e2, s2 in normalized[i + 1 :]:
-            if (s1 or s2) and sympy.simplify(e1 + e2) == 0:
-                return True
     return False
 
 

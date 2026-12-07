@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Protocol
@@ -584,10 +584,15 @@ def _lower_ast_to_sink(
     node: AstNode,
     *,
     symbol_assumptions: Mapping[str, Mapping[str, object]] | None = None,
+    custom_lower: Callable[[AstNode, Callable[[AstNode], int]], int | None] | None = None,
 ) -> int:
     """Single source of truth for lowering Formula AST into E-Graph nodes / flat IR."""
 
     def lower(n: AstNode) -> int:
+        if custom_lower is not None:
+            handled = custom_lower(n, lower)
+            if handled is not None:
+                return handled
         if n.kind == "number" and n.value is not None:
             try:
                 val = Fraction(n.value)

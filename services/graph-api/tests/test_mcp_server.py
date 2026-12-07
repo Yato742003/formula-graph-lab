@@ -19,6 +19,8 @@ EXPECTED_TOOL_NAMES = {
     "fgl_verify_derivation",
     "fgl_export_lean4_draft",
     "fgl_audit_lean4_statement",
+    "fgl_verify_lean4_proof",
+    "fgl_ingest_tex",
     "fgl_search_evidence",
 }
 EXPECTED_RESOURCE_URIS = {
@@ -45,7 +47,7 @@ async def test_mcp_server_registers_all_seven_tools_and_two_resources():
     for tool in tools:
         assert tool.description and len(tool.description) >= 30
         assert tool.annotations is not None
-        assert tool.annotations.readOnlyHint is True
+        assert tool.annotations.readOnlyHint is (tool.name != "fgl_ingest_tex")
         assert tool.annotations.destructiveHint is False
 
     assert {str(r.uri) for r in resources} == EXPECTED_RESOURCE_URIS
@@ -1120,3 +1122,503 @@ async def test_verify_derivation_batches_multistep_chain_and_returns_counterexam
         },
     )
     assert unparseable_constraint["outcome"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_p2_feat01_inequalities_and_finite_sums_end_to_end(monkeypatch):
+    monkeypatch.delenv("FGL_SANDBOX_IMAGE", raising=False)
+    local_server = create_mcp_server(allow_local_subprocess=True)
+
+    # 1. Paper inequality: beta^2 * (L - 2) / (1 - beta) < beta^2 * L under L * beta < 2.
+    routing_proved = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\frac{\beta^2 (L - 2)}{1 - \beta} < \beta^2 L",
+            "contracts": [
+                {
+                    "name": "beta",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["0 < beta", "beta < 1"],
+                },
+                {
+                    "name": "L",
+                    "category": "scalar",
+                    "domain": "real",
+                    "constraints": ["L >= 3"],
+                },
+            ],
+            "relational_assumptions": ["L * beta < 2"],
+        },
+    )
+    assert routing_proved["outcome"] == "supported", routing_proved
+
+    # Omitting L * beta < 2 allows counterexample (e.g. L = 4, beta = 2/3).
+    routing_refuted = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\frac{\beta^2 (L - 2)}{1 - \beta}",
+            "target_latex": r"\beta^2 L",
+            "relation": "<",
+            "contracts": [
+                {
+                    "name": "beta",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["0 < beta", "beta < 1"],
+                },
+                {
+                    "name": "L",
+                    "category": "scalar",
+                    "domain": "real",
+                    "constraints": ["L >= 3"],
+                },
+            ],
+        },
+    )
+    assert routing_refuted["outcome"] == "refuted", routing_refuted
+    routing_ce = routing_refuted["steps"][0]["counterexample"]  # type: ignore[index]
+    assert routing_ce["method"] == "numeric_substitution"
+
+    # 2. Exponential bound: 2^{-3t} < e^{-2t} for t > 0 (e handled strictly as Euler constant).
+    exp_proved = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"2^{-3 t} < e^{-2 t}",
+            "contracts": [
+                {
+                    "name": "t",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["t > 0"],
+                }
+            ],
+        },
+    )
+    assert exp_proved["outcome"] == "supported", exp_proved
+
+    # 3. Bernoulli growth bound: (1 + gamma)^T - 1 < e^t under T * gamma < t.
+    growth_proved = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"(1 + \gamma)^T - 1",
+            "target_latex": r"e^t",
+            "relation": "<",
+            "contracts": [
+                {
+                    "name": "gamma",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["gamma > 0"],
+                },
+                {
+                    "name": "T",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["T > 0"],
+                },
+                {
+                    "name": "t",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["t > 0"],
+                },
+            ],
+            "relational_assumptions": ["T * gamma < t"],
+        },
+    )
+    assert growth_proved["outcome"] == "supported", growth_proved
+
+    # 4. Closed-form finite odd sum & loop-invariant trigonometric sum.
+    odd_sum = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\sum_{k=1}^{n} (2 k - 1)",
+            "target_latex": r"n^2",
+            "contracts": [
+                {
+                    "name": "n",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["n >= 1"],
+                },
+                {"name": "k", "category": "index"},
+            ],
+        },
+    )
+    assert odd_sum["outcome"] == "supported", odd_sum
+
+    sec_sum = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\sum_{k=1}^{L} \sec^2(x)",
+            "target_latex": r"L \sec^2(x)",
+            "contracts": [
+                {
+                    "name": "L",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["L >= 1"],
+                },
+                {"name": "k", "category": "index"},
+                {"name": "x", "category": "scalar", "domain": "real"},
+            ],
+        },
+    )
+    assert sec_sum["outcome"] == "supported", sec_sum
+
+
+@pytest.mark.asyncio
+async def test_p2_feat02_quantum_operators_compatibility_and_equivalence_end_to_end(monkeypatch):
+    monkeypatch.delenv("FGL_SANDBOX_IMAGE", raising=False)
+    local_server = create_mcp_server(allow_local_subprocess=True)
+
+    # 1. Unitary trace invariance: Tr(U rho U^\dagger) = Tr(rho).
+    unitary_ok = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\mathrm{Tr}(U \rho U^\dagger)",
+            "target_latex": r"\mathrm{Tr}(\rho)",
+            "contracts": [
+                {
+                    "name": "U",
+                    "category": "matrix",
+                    "shape": [2, 2],
+                    "domain": "complex",
+                    "matrix_properties": ["unitary"],
+                },
+                {
+                    "name": "rho",
+                    "category": "matrix",
+                    "shape": [2, 2],
+                    "domain": "complex",
+                    "matrix_properties": ["density_matrix"],
+                },
+            ],
+        },
+    )
+    assert unitary_ok["outcome"] == "supported", unitary_ok
+
+    # 2. Removing 'unitary' property triggers exact 2x2 matrix counterexample.
+    non_unitary = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": r"\mathrm{Tr}(U \rho U^\dagger)",
+            "target_latex": r"\mathrm{Tr}(\rho)",
+            "contracts": [
+                {"name": "U", "category": "matrix", "shape": [2, 2], "domain": "complex"},
+                {
+                    "name": "rho",
+                    "category": "matrix",
+                    "shape": [2, 2],
+                    "domain": "complex",
+                    "matrix_properties": ["density_matrix"],
+                },
+            ],
+        },
+    )
+    assert non_unitary["outcome"] == "refuted", non_unitary
+    q_ce = non_unitary["steps"][0]["counterexample"]  # type: ignore[index]
+    assert q_ce["method"] == "matrix_counterexample"
+
+    # 3. Non-square Tr(R) fails compatibility cleanly.
+    tr_nonsquare = await _call_json(
+        local_server,
+        "fgl_check_compatibility",
+        {
+            "formula": r"\operatorname{Tr}(R)",
+            "contracts": [
+                {"name": "R", "category": "matrix", "shape": [2, 3], "domain": "real"},
+            ],
+        },
+    )
+    assert tr_nonsquare["compatible"] is False
+
+    # 4. Invalid matrix_properties and non-matrix matrix_properties fail closed.
+    bad_prop = await _call_json(
+        local_server,
+        "fgl_check_compatibility",
+        {
+            "formula": r"\operatorname{Tr}(U)",
+            "contracts": [
+                {
+                    "name": "U",
+                    "category": "matrix",
+                    "shape": [2, 2],
+                    "matrix_properties": ["bogus_prop"],
+                },
+            ],
+        },
+    )
+    assert bad_prop["error_code"] == "INVALID_CONTRACT_SPEC"
+
+    scalar_prop = await _call_json(
+        local_server,
+        "fgl_check_compatibility",
+        {
+            "formula": "x + 1",
+            "contracts": [
+                {
+                    "name": "x",
+                    "category": "scalar",
+                    "matrix_properties": ["unitary"],
+                },
+            ],
+        },
+    )
+    assert scalar_prop["error_code"] == "INVALID_CONTRACT_SPEC"
+
+
+@pytest.mark.asyncio
+async def test_p2_feat03_ingest_tex_and_hybrid_semantic_search_end_to_end(monkeypatch):
+    import hashlib
+    from datetime import UTC, datetime
+
+    from app.episodes import workspace_group_id
+    from app.evidence_store import ImportReceipt
+    from app.search import EvidenceCandidate
+
+    for key in (
+        "NEO4J_URI",
+        "NEO4J_USER",
+        "NEO4J_PASSWORD",
+        "NEO4J_DATABASE",
+        "FGL_MCP_WORKSPACE_ID",
+        "FGL_MCP_ENABLE_EVIDENCE_WRITE",
+        "FGL_MCP_ENABLE_SEMANTIC_SEARCH",
+        "FGL_ENABLE_SEMANTIC_ENRICHMENT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    tex = (
+        "\\section{Quantum}\n"
+        "\\begin{equation}\\operatorname{Tr}(U \\rho U^\\dagger)\\end{equation}\n"
+    )
+    read_only_server = create_mcp_server()
+    blocked_write = await _call_json(read_only_server, "fgl_ingest_tex", {"tex_source": tex})
+    assert blocked_write["status"] == "error"
+    assert blocked_write["error_code"] == "EVIDENCE_WRITE_DISABLED"
+
+    monkeypatch.setenv("NEO4J_URI", "bolt://127.0.0.1:7687")
+    monkeypatch.setenv("NEO4J_USER", "neo4j")
+    monkeypatch.setenv("NEO4J_PASSWORD", "test-password")
+    monkeypatch.setenv("FGL_MCP_WORKSPACE_ID", "ws-mcp-p2")
+
+    class _FakeIngestStore:
+        def __init__(self) -> None:
+            self.initialized = False
+            self.closed = False
+
+        async def initialize(self) -> None:
+            self.initialized = True
+
+        async def ingest(self, graph) -> ImportReceipt:
+            return ImportReceipt(
+                import_uuid=graph.import_uuid,
+                node_count=len(graph.nodes),
+                edge_count=len(graph.edges),
+                episode_count=len(graph.episodes),
+                replayed=False,
+            )
+
+        async def close(self) -> None:
+            self.closed = True
+
+    ingest_stores: list[_FakeIngestStore] = []
+
+    def fake_bridge_connect(cls, uri, user, password, *, database="neo4j"):
+        _ = (cls, uri, user, password, database)
+        store = _FakeIngestStore()
+        ingest_stores.append(store)
+        return store
+
+    monkeypatch.setattr(
+        "app.mcp_evidence_bridge.Neo4jEvidenceStore.connect",
+        classmethod(fake_bridge_connect),
+    )
+
+    write_server = create_mcp_server(allow_evidence_write=True)
+    ingested = await _call_json(
+        write_server,
+        "fgl_ingest_tex",
+        {"tex_source": tex, "title": "Quantum Test", "filename": "q.tex"},
+    )
+    assert ingested["status"] == "ok", ingested
+    assert ingested["source_sha256"] == hashlib.sha256(tex.encode("utf-8")).hexdigest()
+    assert ingested["replayed"] is False
+    assert ingested["equation_count"] == 1
+    assert ingest_stores[0].initialized and ingest_stores[0].closed
+
+    group = workspace_group_id("ws-mcp-p2")
+    ep1 = "ep-q-trace"
+    ep2 = "ep-softmax"
+    c1 = EvidenceCandidate(
+        uuid="11111111-1111-4111-8111-111111111111",
+        kind="Equation",
+        logical_id="eq-1",
+        payload=json.dumps({"latex": r"\operatorname{Tr}(U \rho U^\dagger)"}),
+        paper_id="tex_test",
+        paper_version=1,
+        valid_at=datetime(2026, 12, 7, tzinfo=UTC),
+        verification_status="reported",
+        episode_uuids=(ep1,),
+    )
+    c2 = EvidenceCandidate(
+        uuid="22222222-2222-4222-8222-222222222222",
+        kind="Equation",
+        logical_id="eq-2",
+        payload=json.dumps({"latex": r"\frac{Q K^T}{\sqrt{d_k}}"}),
+        paper_id="tex_test",
+        paper_version=1,
+        valid_at=datetime(2026, 12, 7, tzinfo=UTC),
+        verification_status="reported",
+        episode_uuids=(ep2,),
+    )
+
+    class _FakeDriver:
+        async def execute_query(self, cypher: str, **params: object):
+            _ = cypher
+            assert params["group"] == group
+            return (
+                [
+                    {
+                        "episode_uuid": ep1,
+                        "episode_name": "unitary_trace",
+                        "episode_content": json.dumps(
+                            {"latex": r"\operatorname{Tr}(U \rho U^\dagger)"}
+                        ),
+                        "evidence_items": [],
+                    },
+                    {
+                        "episode_uuid": ep2,
+                        "episode_name": "scaled_attention",
+                        "episode_content": json.dumps({"latex": r"\frac{Q K^T}{\sqrt{d_k}}"}),
+                        "evidence_items": [],
+                    },
+                ],
+                None,
+                ["episode_uuid", "episode_name", "episode_content", "evidence_items"],
+            )
+
+    class _FakeSearchStore:
+        def __init__(self) -> None:
+            self.driver = _FakeDriver()
+            self.database = "neo4j"
+            self.closed = False
+
+        async def lexical_search(self, query, filters, limit):
+            _ = (query, filters, limit)
+            return [c2, c1][:limit]
+
+        async def evidence_for_episodes(self, episode_uuids, filters, limit):
+            _ = filters
+            by_ep = {ep1: [c1], ep2: [c2]}
+            out = []
+            for ep in episode_uuids:
+                out.extend(by_ep.get(ep, []))
+            return out[:limit]
+
+        async def graph_neighbors(self, center_node_uuid, filters, limit):
+            _ = (center_node_uuid, filters, limit)
+            return []
+
+        async def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(
+        "app.mcp_server.Neo4jEvidenceStore.connect",
+        classmethod(lambda cls, uri, user, password, *, database="neo4j": _FakeSearchStore()),
+    )
+
+    search_default = create_mcp_server(enable_local_semantic_search=False)
+    res_lexical = await _call_json(
+        search_default,
+        "fgl_search_evidence",
+        {"query": r"unitary trace \operatorname{Tr}(\rho)"},
+    )
+    assert res_lexical["status"] == "ok", res_lexical
+    assert res_lexical["semantic_available"] is False
+    assert [hit["uuid"] for hit in res_lexical["hits"]] == [c2.uuid, c1.uuid]  # type: ignore[index]
+
+    search_semantic = create_mcp_server(enable_local_semantic_search=True)
+    res_hybrid = await _call_json(
+        search_semantic,
+        "fgl_search_evidence",
+        {"query": r"unitary trace \operatorname{Tr}(\rho)"},
+    )
+    assert res_hybrid["status"] == "ok", res_hybrid
+    assert res_hybrid["semantic_available"] is True
+    top_hit = res_hybrid["hits"][0]  # type: ignore[index]
+    assert top_hit["uuid"] == c1.uuid
+    assert "semantic" in top_hit["match_sources"]
+
+
+@pytest.mark.asyncio
+async def test_p2_feat04_lean4_kernel_fail_closed_and_proved_promotion(monkeypatch, tmp_path):
+    import re
+
+    for var in (
+        "FGL_LEAN_SANDBOX_IMAGE",
+        "FGL_LEAN_BIN",
+        "FGL_LEAN_PROJECT_DIR",
+        "FGL_ALLOW_LOCAL_LEAN",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    default_server = create_mcp_server()
+    payload = {
+        "source_latex": "(a + b)^2",
+        "target_latex": "a^2 + 2 a b + b^2",
+        "contracts": [
+            {"name": "a", "category": "scalar", "domain": "real"},
+            {"name": "b", "category": "scalar", "domain": "real"},
+        ],
+    }
+
+    unconfigured = await _call_json(default_server, "fgl_verify_lean4_proof", payload)
+    assert unconfigured["status"] == "error", unconfigured
+    assert unconfigured["error_code"] == "LEAN_KERNEL_NOT_CONFIGURED"
+    assert unconfigured["proof_status"] == "FROZEN_UNPROVED"
+    assert unconfigured["kernel_checked"] is False
+    assert unconfigured["audit"]["declaration_fidelity"] == "PASS"  # type: ignore[index]
+
+    lean_bin = tmp_path / "lean"
+    lean_bin.write_text("", encoding="utf-8")
+    monkeypatch.setenv("FGL_LEAN_BIN", str(lean_bin))
+
+    def fake_bounded_process(cmd, lean_bytes: bytes, timeout_s: float):
+        _ = (cmd, timeout_s)
+        code = lean_bytes.decode("utf-8")
+        match = re.search(r"#print axioms ([A-Za-z0-9_'.]+)\s*$", code)
+        assert match is not None
+        thm = match.group(1)
+        return 0, f"'{thm}' does not depend on any axioms\n".encode(), False
+
+    monkeypatch.setattr("app.lean_kernel.bounded_process", fake_bounded_process)
+
+    # Without allow_local_lean=True opt-in, local binary stays fail-closed.
+    blocked_local = await _call_json(default_server, "fgl_verify_lean4_proof", payload)
+    assert blocked_local["error_code"] == "LEAN_KERNEL_NOT_CONFIGURED"
+    assert blocked_local["proof_status"] == "FROZEN_UNPROVED"
+
+    lean_server = create_mcp_server(allow_local_lean=True)
+    proved = await _call_json(
+        lean_server,
+        "fgl_verify_lean4_proof",
+        {**payload, "candidate_tactics": ["ring"]},
+    )
+    assert proved["status"] == "ok", proved
+    assert proved["execution_mode"] == "local_lean_subprocess"
+    assert proved["proof_status"] == "PROVED"
+    assert proved["kernel_checked"] is True
+    assert proved["kernel_status"] == "proved"
+    assert proved["tactic_used"] == "ring"
+    assert proved["axioms"] == []

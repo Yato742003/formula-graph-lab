@@ -21,6 +21,10 @@ _ALLOWED_CATEGORIES = {
     "index",
 }
 _ALLOWED_DOMAINS = {"real", "positive", "non_negative", "complex", "integer"}
+_ALLOWED_MATRIX_PROPERTIES = frozenset(
+    {"hermitian", "psd", "pd", "unitary", "orthogonal", "symmetric", "density_matrix", "tr_one"}
+)
+_ALLOWED_RELATIONS = frozenset({"=", "<", "<=", ">", ">="})
 _MAX_BATCH_STEPS = 8
 _REL_SPLIT_RE = re.compile(
     r"(\\leqslant|\\geqslant|\\leq|\\geq|\\le\b|\\ge\b|\\neq|\\ne\b|<=|>=|!=|==|<|>|=)"
@@ -48,7 +52,15 @@ def _validate_assumptions(raw: object) -> dict[str, dict[str, object]] | None:
         if not isinstance(name, str) or not name or len(name) > 64 or not isinstance(spec, dict):
             raise ValueError("invalid assumption entry")
         if not set(spec).issubset(
-            {"category", "domain", "nonzero", "negative", "positive", "nonnegative"}
+            {
+                "category",
+                "domain",
+                "nonzero",
+                "negative",
+                "positive",
+                "nonnegative",
+                "matrix_properties",
+            }
         ):
             raise ValueError("unexpected assumption keys")
         category = spec.get("category")
@@ -61,6 +73,18 @@ def _validate_assumptions(raw: object) -> dict[str, dict[str, object]] | None:
                 if type(spec[flag]) is not bool:
                     raise ValueError("invalid assumption boolean")
                 entry[flag] = spec[flag]
+        if "matrix_properties" in spec:
+            raw_props = spec["matrix_properties"]
+            if (
+                not isinstance(raw_props, list)
+                or len(raw_props) > 16
+                or not all(
+                    isinstance(p, str) and p in _ALLOWED_MATRIX_PROPERTIES
+                    for p in raw_props
+                )
+            ):
+                raise ValueError("invalid assumption matrix_properties")
+            entry["matrix_properties"] = list(raw_props)
         validated[name] = entry
     return validated
 
@@ -96,14 +120,58 @@ def _has_matrix_or_transpose(
         spec.get("category") in {"matrix", "vector", "tensor"} for spec in assumptions.values()
     ):
         return True
-    if node.kind == "power" and node.attribute("operation") == "transpose":
+    if node.kind == "power":
+        op = node.attribute("operation")
+        if op == "adjoint":
+            return True
+        if op == "transpose":
+            exp_node = node.children[1] if len(node.children) == 2 else None
+            if (
+                exp_node is not None
+                and exp_node.kind == "symbol"
+                and exp_node.value == "T"
+                and assumptions
+                and assumptions.get("T", {}).get("category") in {"scalar", "index"}
+            ):
+                return _has_matrix_or_transpose(node.children[0], assumptions)
+            return True
+    return any(_has_matrix_or_transpose(child, assumptions) for child in node.children)
+
+
+def _uses_quantum_features(
+    node: AstNode,
+    assumptions: dict[str, dict[str, object]] | None,
+) -> bool:
+    if assumptions and any(spec.get("matrix_properties") for spec in assumptions.values()):
         return True
-    return any(_has_matrix_or_transpose(child, None) for child in node.children)
+    if node.kind == "power" and node.attribute("operation") == "adjoint":
+        return True
+    if node.kind == "call" and node.children:
+        fn = node.children[0]
+        while fn.kind == "style" and len(fn.children) == 1:
+            fn = fn.children[0]
+        if fn.kind == "symbol" and fn.value in {"Tr", "tr"}:
+            return True
+    if node.kind == "multiply" and node.children:
+        fn = node.children[0]
+        while fn.kind == "style" and len(fn.children) == 1:
+            fn = fn.children[0]
+        if fn.kind == "symbol" and fn.value in {"Tr", "tr"} and fn.attribute("role") == "function":
+            return True
+    return any(_uses_quantum_features(child, None) for child in node.children)
 
 
 def _simplify_difference(expr, *, use_domain_rules: bool):  # noqa: ANN001, ANN202
     """Simplify symbolically without force=True so branch cuts remain sound."""
     import sympy
+
+    if expr.has(sympy.Sum, sympy.Product) or any(
+        getattr(getattr(fn, "func", None), "__name__", "") in {"sec", "csc", "cot"}
+        for fn in expr.atoms(sympy.Function)
+    ):
+        from app.inequality_checker import evaluate_finite_sums_and_products
+
+        expr = evaluate_finite_sums_and_products(expr)
 
     if expr.has(sympy.Piecewise):
         expr = sympy.piecewise_fold(expr)
@@ -797,14 +865,43 @@ def _evaluate_pair(
     fmt: str,
     assumptions: dict[str, dict[str, object]] | None,
     *,
+    relation: str | None = None,
     sample_counterexamples: bool = False,
     symbol_constraints: dict[str, list[str]] | None = None,
 ) -> dict[str, object]:
     try:
         parsed_a = parse_formula(formula_a, fmt)  # type: ignore[arg-type]
+        if (relation is not None and relation != "=") or not formula_b:
+            from app.inequality_checker import is_order_relation, verify_inequality_pair
+
+            if (relation is not None and relation != "=") or (
+                not formula_b and is_order_relation(parsed_a.root)
+            ):
+                return verify_inequality_pair(
+                    formula_a,
+                    formula_b if formula_b else None,
+                    relation_op=relation if formula_b else None,
+                    symbol_assumptions=assumptions,
+                    symbol_constraints=symbol_constraints,
+                    sample_counterexamples=sample_counterexamples,
+                )
         parsed_b = parse_formula(formula_b, fmt)  # type: ignore[arg-type]
 
+        is_quantum = _uses_quantum_features(parsed_a.root, assumptions) or _uses_quantum_features(
+            parsed_b.root, assumptions
+        )
         result: dict[str, object] | None = None
+        if is_quantum:
+            from app.quantum_operators import check_quantum_equivalence
+
+            q_result = check_quantum_equivalence(
+                parsed_a.root,
+                parsed_b.root,
+                symbol_assumptions=assumptions,
+            )
+            if q_result is not None and q_result.get("outcome") == "supported":
+                return q_result
+
         if _should_prefer_egraph(parsed_a.root, parsed_b.root, assumptions):
             eg_result = egraph_check_equivalence(
                 parsed_a.root,
@@ -844,6 +941,17 @@ def _evaluate_pair(
             and parsed_a.root.kind != "equals"
             and parsed_b.root.kind != "equals"
         ):
+            if is_quantum:
+                from app.quantum_operators import find_quantum_counterexample
+
+                q_ce = find_quantum_counterexample(
+                    parsed_a,
+                    parsed_b,
+                    assumptions,
+                    symbol_constraints=symbol_constraints,
+                )
+                if q_ce is not None:
+                    return q_ce
             ce = (
                 _find_matrix_counterexample(parsed_a, parsed_b, assumptions, symbol_constraints)
                 if _has_matrix_or_transpose(parsed_a.root, assumptions)
@@ -870,7 +978,12 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("invalid payload")
         keys = set(payload)
-        allowed_opt = {"symbol_assumptions", "sample_counterexamples", "symbol_constraints"}
+        allowed_opt = {
+            "symbol_assumptions",
+            "sample_counterexamples",
+            "symbol_constraints",
+            "relation",
+        }
         if payload.get("format") not in {"latex", "mathml"}:
             raise ValueError("invalid format")
         fmt = str(payload["format"])
@@ -879,6 +992,9 @@ def main() -> int:
         if type(sample_ce) is not bool:
             raise ValueError("invalid sample_counterexamples")
         constraints = _validate_constraints(payload.get("symbol_constraints"))
+        top_relation = payload.get("relation")
+        if top_relation is not None and top_relation not in _ALLOWED_RELATIONS:
+            raise ValueError("invalid relation")
 
         if "steps" in keys:
             if not {"steps", "format"}.issubset(keys) or not keys.issubset(
@@ -888,16 +1004,20 @@ def main() -> int:
             steps = payload.get("steps")
             if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
                 raise ValueError("invalid batch steps")
-            validated_steps: list[tuple[str, str]] = []
+            validated_steps: list[tuple[str, str, str | None]] = []
             for step in steps:
                 if (
                     not isinstance(step, dict)
-                    or set(step) != {"formula_a", "formula_b"}
+                    or not {"formula_a", "formula_b"}.issubset(step)
+                    or not set(step).issubset({"formula_a", "formula_b", "relation"})
                     or not isinstance(step.get("formula_a"), str)
                     or not isinstance(step.get("formula_b"), str)
                 ):
                     raise ValueError("invalid batch step item")
-                validated_steps.append((step["formula_a"], step["formula_b"]))
+                step_rel = step.get("relation", top_relation)
+                if step_rel is not None and step_rel not in _ALLOWED_RELATIONS:
+                    raise ValueError("invalid step relation")
+                validated_steps.append((step["formula_a"], step["formula_b"], step_rel))
             output: dict[str, object] = {
                 "results": [
                     _evaluate_pair(
@@ -905,10 +1025,11 @@ def main() -> int:
                         fb,
                         fmt,
                         assumptions,
+                        relation=s_rel,
                         sample_counterexamples=sample_ce,
                         symbol_constraints=constraints,
                     )
-                    for fa, fb in validated_steps
+                    for fa, fb, s_rel in validated_steps
                 ]
             }
         else:
@@ -925,6 +1046,7 @@ def main() -> int:
                 payload["formula_b"],
                 fmt,
                 assumptions,
+                relation=top_relation,
                 sample_counterexamples=sample_ce,
                 symbol_constraints=constraints,
             )

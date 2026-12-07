@@ -695,3 +695,23 @@ class TestCanonicalHashFunction:
             text=True,
         ).stdout.strip()
         assert first == second == parse_formula(formula).canonical_hash
+
+    def test_function_power_notation_and_inverse_exclusion(self):
+        sec_sq = parse_formula(r"\sec^2(x)")
+        assert sec_sq.root.kind == "power"
+        assert sec_sq.root.children[0].kind == "call"
+        assert sec_sq.root.children[0].children[0].value == "sec"
+        assert sec_sq.root.children[1].value == "2"
+        assert sec_sq.free_variables == ("x",)
+
+        sin_sq_half = parse_formula(r"\sin^2(\frac{x}{2})")
+        assert sin_sq_half.root.kind == "power"
+        assert sin_sq_half.root.children[0].kind == "call"
+        assert sin_sq_half.root.children[0].children[0].value == "sin"
+        assert sin_sq_half.root.children[0].children[1].kind == "divide"
+        assert sin_sq_half.root.children[1].value == "2"
+        assert sin_sq_half.free_variables == ("x",)
+
+        inv_sin = parse_formula(r"\sin^{-1}(x)")
+        assert inv_sin.root.kind != "power"
+        assert inv_sin.root.kind == "multiply"

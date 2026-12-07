@@ -374,6 +374,9 @@ _FUNCTION_COMMANDS = {
     "liminf",
     "Pr",
     "Tr",
+    "sec",
+    "csc",
+    "cot",
     "deg",
     "dim",
     "ker",
@@ -384,7 +387,7 @@ _FUNCTION_COMMANDS = {
     "argmax",
 }
 _UNARY_ARG_FUNCTIONS = frozenset(
-    {"sin", "cos", "tan", "sinh", "cosh", "tanh", "exp", "log", "ln"}
+    {"sin", "cos", "tan", "sinh", "cosh", "tanh", "sec", "csc", "cot", "exp", "log", "ln"}
 )
 _BINDER_COMMANDS = frozenset({"sum", "prod", "int", "iint", "iiint", "oint"})
 _ACCENT_COMMANDS = frozenset(
@@ -1322,6 +1325,35 @@ class _FormulaParser:
                 ):
                     arg = self._prefix()
                     left = self._node("call", children=(left, arg))
+                    continue
+                if (
+                    left.kind == "power"
+                    and len(left.children) == 2
+                    and left.attribute("operation") is None
+                    and left.children[0].kind == "symbol"
+                    and left.children[0].attribute("role") == "function"
+                    and left.children[0].value in _UNARY_ARG_FUNCTIONS
+                    and not (
+                        left.children[1].kind == "negate"
+                        and len(left.children[1].children) == 1
+                        and left.children[1].children[0].kind == "number"
+                        and left.children[1].children[0].value == "1"
+                    )
+                    and (
+                        self.current.value == "("
+                        or (
+                            self.current.kind == "command"
+                            and self.current.value in {"frac", "sqrt"}
+                        )
+                    )
+                ):
+                    base_fn, exponent = left.children
+                    call_node = (
+                        self._call(base_fn)
+                        if self.current.value == "("
+                        else self._node("call", children=(base_fn, self._prefix()))
+                    )
+                    left = self._node("power", children=(call_node, exponent))
                     continue
                 if self._peek_infix_overset():
                     if minimum_binding > 3:
@@ -2781,6 +2813,21 @@ def _is_matrix_like_contract(
     return symbol_assumptions[name].get("category") in {"matrix", "vector", "tensor"}
 
 
+def _tree_has_matrix_contract(
+    node: AstNode,
+    symbol_assumptions: dict[str, dict[str, object]] | None,
+) -> bool:
+    if not symbol_assumptions:
+        return False
+    if node.kind == "symbol" and _is_matrix_like_contract(node.value, symbol_assumptions):
+        return True
+    if node.kind == "subscript" and len(node.children) >= 1:
+        sub_name = compound_subscript_name(node)
+        if _is_matrix_like_contract(sub_name, symbol_assumptions):
+            return True
+    return any(_tree_has_matrix_contract(child, symbol_assumptions) for child in node.children)
+
+
 def _base_symbol_for_matrix_op(node: AstNode) -> str | None:
     if node.kind == "symbol":
         return node.value
@@ -2892,9 +2939,26 @@ def ast_to_sympy(
             base_name = _base_symbol_for_matrix_op(base_node)
             if _is_matrix_like_contract(base_name, symbol_assumptions):
                 return _noncommutative_function("transpose")(conv(base_node))
+            t_spec = symbol_assumptions.get(exp_node.value or "") if symbol_assumptions else None
+            if (
+                exp_node.kind == "symbol"
+                and exp_node.value == "T"
+                and t_spec is not None
+                and t_spec.get("category") in {"scalar", "index"}
+                and not _tree_has_matrix_contract(base_node, symbol_assumptions)
+            ):
+                return sympy.Pow(conv(base_node), conv(exp_node))
             raise FormulaParseError(
                 "SYMPY_UNSUPPORTED",
                 "Symbolic transpose requires confirmed matrix contracts.",
+            )
+        if node.attribute("operation") == "adjoint":
+            base_name = _base_symbol_for_matrix_op(base_node)
+            if _is_matrix_like_contract(base_name, symbol_assumptions):
+                return _noncommutative_function("adjoint")(conv(base_node))
+            raise FormulaParseError(
+                "SYMPY_UNSUPPORTED",
+                "Symbolic adjoint requires confirmed matrix contracts.",
             )
         tag = _matrix_superscript_tag(base_node, exp_node, symbol_assumptions)
         if tag is not None:
@@ -2936,6 +3000,12 @@ def ast_to_sympy(
             "sin": sympy.sin,
             "cos": sympy.cos,
             "tan": sympy.tan,
+            "sec": sympy.sec,
+            "csc": sympy.csc,
+            "cot": sympy.cot,
+            "sinh": sympy.sinh,
+            "cosh": sympy.cosh,
+            "tanh": sympy.tanh,
             "exp": sympy.exp,
             "log": sympy.log,
             "ln": sympy.ln,
@@ -2946,6 +3016,7 @@ def ast_to_sympy(
             "round": sympy.Function("round"),
             "det": sympy.Function("det"),
             "tr": sympy.Function("tr"),
+            "Tr": sympy.Function("Tr"),
         }
         call_name: str | None = None
         fallback_base: str | None = None
@@ -2979,33 +3050,25 @@ def ast_to_sympy(
             return _noncommutative_function(name)(*args)
         return sympy.Function(name)(*args)
 
-    if node.kind == "sum":
+    if node.kind in {"sum", "product"}:
         binder = node.attribute("binder")
         if binder and len(node.children) >= 3:
             var = sympy.Symbol(binder, integer=True, real=True)
             lower = conv(node.children[0])
             upper = conv(node.children[1])
-            body = conv(node.children[2])
+            inner_assumptions = {
+                **(symbol_assumptions or {}),
+                binder: {"category": "index", "domain": "integer"},
+            }
+            body = ast_to_sympy(node.children[2], symbol_assumptions=inner_assumptions)
             # Extract the starting value from an equality like `i=1`.
             if isinstance(lower, sympy.Eq):
                 lower = lower.rhs
-            return sympy.Sum(body, (var, lower, upper))
+            cls = sympy.Sum if node.kind == "sum" else sympy.Product
+            return cls(body, (var, lower, upper))
+        kind_label = "Sum" if node.kind == "sum" else "Product"
         raise FormulaParseError(
-            "SYMPY_UNSUPPORTED", "Sum binder requires lower, upper, and body.",
-        )
-
-    if node.kind == "product":
-        binder = node.attribute("binder")
-        if binder and len(node.children) >= 3:
-            var = sympy.Symbol(binder, integer=True, real=True)
-            lower = conv(node.children[0])
-            upper = conv(node.children[1])
-            body = conv(node.children[2])
-            if isinstance(lower, sympy.Eq):
-                lower = lower.rhs
-            return sympy.Product(body, (var, lower, upper))
-        raise FormulaParseError(
-            "SYMPY_UNSUPPORTED", "Product binder requires lower, upper, and body.",
+            "SYMPY_UNSUPPORTED", f"{kind_label} binder requires lower, upper, and body.",
         )
 
     if node.kind == "subscript":
@@ -3072,10 +3135,14 @@ def ast_to_sympy(
         raise FormulaParseError("SYMPY_UNSUPPORTED", "Empty style node.")
 
     if node.kind == "distribution":
-        # Treat distributions as named functions.
+        # Treat distributions as named functions, or scalar/index implicit multiplication.
         if node.children:
             name = node.children[0].value or "D"
             args = [conv(c) for c in node.children[1:]]
+            if symbol_assumptions and len(args) == 1:
+                fn_spec = symbol_assumptions.get(name)
+                if fn_spec is not None and fn_spec.get("category") in {"scalar", "index"}:
+                    return conv(node.children[0]) * args[0]
             return sympy.Function(name)(*args)
         raise FormulaParseError("SYMPY_UNSUPPORTED", "Empty distribution node.")
 
