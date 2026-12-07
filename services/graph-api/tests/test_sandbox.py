@@ -102,3 +102,50 @@ def test_experiment_result_validator_rejects_promoted_or_malformed_results():
     )["outcome"] == "error"
     changed = result | {"checks": result["checks"] | {"empirical": True}}
     assert validate_experiment_worker_result(json.dumps(changed).encode())["outcome"] == "error"
+
+
+def test_worker_validator_accepts_batched_results_and_strict_counterexamples():
+    numeric_ce = {
+        "outcome": "refuted",
+        "counterexample": {
+            "method": "numeric_substitution",
+            "assignments": {"a": "2", "b": "3"},
+            "lhs_value": "25",
+            "rhs_value": "13",
+            "difference": "12",
+        },
+    }
+    matrix_ce = {
+        "outcome": "refuted",
+        "counterexample": {
+            "method": "matrix_counterexample",
+            "assignments": {"A": "[[1,2],[0,1]]", "B": "[[0,1],[1,0]]"},
+            "lhs_value": "[[2,1],[1,0]]",
+            "rhs_value": "[[0,1],[1,2]]",
+            "difference": "[[2,0],[0,-2]]",
+        },
+    }
+    batched = {
+        "results": [
+            {"outcome": "supported", "witness": {"method": "sympy_simplify", "difference": "0"}},
+            numeric_ce,
+            matrix_ce,
+        ]
+    }
+    assert validate_worker_result(json.dumps(batched).encode()) == batched
+
+    # Zero differences or oversized/malformed values are rejected fail-closed.
+    bad_zero = {
+        "outcome": "refuted",
+        "counterexample": {**numeric_ce["counterexample"], "difference": "0.0"},
+    }
+    assert validate_worker_result(json.dumps(bad_zero).encode())["outcome"] == "error"
+
+    bad_inject = {
+        "outcome": "refuted",
+        "counterexample": {**numeric_ce["counterexample"], "lhs_value": "$(rm -rf /)"},
+    }
+    assert validate_worker_result(json.dumps(bad_inject).encode())["outcome"] == "error"
+
+    bad_empty_batch = {"results": []}
+    assert validate_worker_result(json.dumps(bad_empty_batch).encode())["outcome"] == "error"

@@ -238,13 +238,12 @@ def _run_sandbox(
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
 
-def validate_worker_result(output: bytes) -> dict[str, object]:
-    """Never persist raw stdout, stderr, arbitrary witnesses, or log text."""
-    invalid = {"outcome": "error", "error_code": "INVALID_WORKER_RESPONSE"}
-    try:
-        result = json.loads(output)
-    except (ValueError, UnicodeError):
-        return invalid
+_COUNTEREXAMPLE_VAL_RE = re.compile(r"^[0-9A-Za-z_.,\[\]\s/+*-]{1,128}$")
+_COUNTEREXAMPLE_KEY_RE = re.compile(r"^[A-Za-z0-9_()^']{1,64}$")
+_ZERO_COUNTEREXAMPLE_RE = re.compile(r"^-?(?:0+(?:\.0+)?|0+/[0-9]+)$")
+
+
+def _validate_single_worker_result(result: object) -> dict[str, object] | None:
     if result in (
         {"outcome": "supported", "witness": {"method": "sympy_simplify", "difference": "0"}},
         {
@@ -253,9 +252,9 @@ def validate_worker_result(output: bytes) -> dict[str, object]:
         },
         {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}},
     ):
-        return result
+        return result  # type: ignore[return-value]
     if not isinstance(result, dict):
-        return invalid
+        return None
     if (
         set(result) == {"outcome", "witness"}
         and result.get("outcome") == "supported"
@@ -283,15 +282,65 @@ def validate_worker_result(output: bytes) -> dict[str, object]:
             return result
     if set(result) == {"outcome", "counterexample"} and result["outcome"] == "refuted":
         example = result["counterexample"]
-        if (isinstance(example, dict) and set(example) == {"method", "difference"}
-                and example["method"] == "exact_constant_difference"
-                and isinstance(example["difference"], str)
-                and re.fullmatch(r"-?[1-9][0-9]{0,63}(?:/[1-9][0-9]{0,63})?",
-                                 example["difference"])):
+        if (
+            isinstance(example, dict)
+            and set(example) == {"method", "difference"}
+            and example["method"] == "exact_constant_difference"
+            and isinstance(example["difference"], str)
+            and re.fullmatch(r"-?[1-9][0-9]{0,63}(?:/[1-9][0-9]{0,63})?", example["difference"])
+        ):
+            return result
+        if (
+            isinstance(example, dict)
+            and set(example) == {"method", "assignments", "lhs_value", "rhs_value", "difference"}
+            and example.get("method") in {"numeric_substitution", "matrix_counterexample"}
+            and isinstance(example.get("assignments"), dict)
+            and 1 <= len(example["assignments"]) <= 16
+            and all(
+                isinstance(k, str)
+                and _COUNTEREXAMPLE_KEY_RE.fullmatch(k)
+                and isinstance(v, str)
+                and _COUNTEREXAMPLE_VAL_RE.fullmatch(v)
+                for k, v in example["assignments"].items()
+            )
+            and isinstance(example.get("lhs_value"), str)
+            and _COUNTEREXAMPLE_VAL_RE.fullmatch(example["lhs_value"])
+            and isinstance(example.get("rhs_value"), str)
+            and _COUNTEREXAMPLE_VAL_RE.fullmatch(example["rhs_value"])
+            and isinstance(example.get("difference"), str)
+            and _COUNTEREXAMPLE_VAL_RE.fullmatch(example["difference"])
+            and not _ZERO_COUNTEREXAMPLE_RE.fullmatch(example["difference"].strip())
+        ):
             return result
     if set(result) == {"outcome", "error_code"} and result["outcome"] in {"unsupported", "error"}:
         return {"outcome": result["outcome"], "error_code": "SANDBOX_INPUT_OR_COMPUTE_ERROR"}
-    return invalid
+    return None
+
+
+def validate_worker_result(output: bytes) -> dict[str, object]:
+    """Never persist raw stdout, stderr, arbitrary witnesses, or log text."""
+    invalid = {"outcome": "error", "error_code": "INVALID_WORKER_RESPONSE"}
+    try:
+        result = json.loads(output)
+    except (ValueError, UnicodeError):
+        return invalid
+    if (
+        isinstance(result, dict)
+        and set(result) == {"results"}
+        and isinstance(result["results"], list)
+    ):
+        items = result["results"]
+        if 1 <= len(items) <= 8:
+            validated_items: list[dict[str, object]] = []
+            for item in items:
+                checked = _validate_single_worker_result(item)
+                if checked is None:
+                    return invalid
+                validated_items.append(checked)
+            return {"results": validated_items}
+        return invalid
+    checked = _validate_single_worker_result(result)
+    return checked if checked is not None else invalid
 
 
 def validate_numerical_worker_result(output: bytes) -> dict[str, object]:

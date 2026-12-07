@@ -1,12 +1,15 @@
-"""Fixed-input subprocess worker for bounded symbolic comparisons."""
+"""Fixed-input subprocess worker for bounded symbolic comparisons and counterexamples."""
 
 from __future__ import annotations
 
 import json
+import math
+import re
 import sys
+from fractions import Fraction
 
 from app.egraph_engine import egraph_check_equivalence
-from app.formula_ast import AstNode, FormulaParseError, ast_to_sympy, parse_formula
+from app.formula_ast import AstNode, FormulaParseError, ParsedFormula, ast_to_sympy, parse_formula
 
 _ALLOWED_CATEGORIES = {
     "scalar",
@@ -18,6 +21,21 @@ _ALLOWED_CATEGORIES = {
     "index",
 }
 _ALLOWED_DOMAINS = {"real", "positive", "non_negative", "complex", "integer"}
+_MAX_BATCH_STEPS = 8
+_REL_SPLIT_RE = re.compile(
+    r"(\\leqslant|\\geqslant|\\leq|\\geq|\\le\b|\\ge\b|\\neq|\\ne\b|<=|>=|!=|==|<|>|=)"
+)
+_NUM_LIT_RE = re.compile(r"-?\d+")
+
+_MAT2 = tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction]]
+_MATRIX_POOL: tuple[_MAT2, ...] = (
+    ((Fraction(1), Fraction(2)), (Fraction(0), Fraction(1))),
+    ((Fraction(0), Fraction(1)), (Fraction(1), Fraction(0))),
+    ((Fraction(2), Fraction(1)), (Fraction(1), Fraction(3))),
+    ((Fraction(1), Fraction(-1)), (Fraction(2), Fraction(1))),
+    ((Fraction(3), Fraction(2)), (Fraction(-1), Fraction(1))),
+    ((Fraction(0), Fraction(-1)), (Fraction(2), Fraction(1))),
+)
 
 
 def _validate_assumptions(raw: object) -> dict[str, dict[str, object]] | None:
@@ -45,6 +63,29 @@ def _validate_assumptions(raw: object) -> dict[str, dict[str, object]] | None:
                 entry[flag] = spec[flag]
         validated[name] = entry
     return validated
+
+
+def _validate_constraints(raw: object) -> dict[str, list[str]] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or len(raw) > 64:
+        raise ValueError("invalid symbol_constraints")
+    cleaned: dict[str, list[str]] = {}
+    for name, items in raw.items():
+        if not isinstance(name, str) or not name or len(name) > 64 or not isinstance(items, list):
+            raise ValueError("invalid constraint entry")
+        if len(items) > 16:
+            raise ValueError("too many symbol constraints")
+        entries: list[str] = []
+        for item in items:
+            if not isinstance(item, str) or len(item) > 160:
+                raise ValueError("invalid constraint item")
+            stripped = item.strip()
+            if stripped:
+                entries.append(stripped)
+        if entries:
+            cleaned[name] = entries
+    return cleaned or None
 
 
 def _has_matrix_or_transpose(
@@ -176,26 +217,592 @@ def _should_prefer_egraph(
     )
 
 
-def main() -> int:
+def _lookup_spec(
+    name: str,
+    assumptions: dict[str, dict[str, object]],
+) -> dict[str, object] | None:
+    spec = assumptions.get(name)
+    if spec is None and "_" in name:
+        spec = assumptions.get(name.split("_", 1)[0])
+    return spec
+
+
+def _symbol_satisfies_domain(val: object, spec: dict[str, object]) -> bool:
+    import sympy
+
+    r = sympy.nsimplify(val, rational=True)
+    if spec.get("positive") or spec.get("domain") == "positive":
+        return bool(r > 0)
+    if spec.get("negative"):
+        return bool(r < 0)
+    if spec.get("nonnegative") or spec.get("domain") == "non_negative":
+        if spec.get("nonzero") and r == 0:
+            return False
+        return bool(r >= 0)
+    if spec.get("nonzero") and r == 0:
+        return False
+    if spec.get("domain") == "integer":
+        return bool(getattr(r, "is_integer", False))
+    return True
+
+
+def _compare_rel(lhs_num, op: str, rhs_num) -> bool:  # noqa: ANN001
+    if op in {"<", r"\lt"}:
+        return bool(lhs_num < rhs_num)
+    if op in {"<=", r"\le", r"\leq", r"\leqslant"}:
+        return bool(lhs_num <= rhs_num)
+    if op in {">", r"\gt"}:
+        return bool(lhs_num > rhs_num)
+    if op in {">=", r"\ge", r"\geq", r"\geqslant"}:
+        return bool(lhs_num >= rhs_num)
+    if op in {"=", "=="}:
+        return bool(lhs_num == rhs_num)
+    if op in {"!=", r"\ne", r"\neq"}:
+        return bool(lhs_num != rhs_num)
+    return False
+
+
+def _point_satisfies_constraints(
+    point: dict[str, object],
+    constraints: dict[str, list[str]] | None,
+    assumptions: dict[str, dict[str, object]],
+) -> bool:
+    import sympy
+
+    for name, val in point.items():
+        spec = _lookup_spec(name, assumptions)
+        if spec is None or not _symbol_satisfies_domain(val, spec):
+            return False
+
+    if not constraints:
+        return True
+
+    scalar_assumptions = {
+        k: v
+        for k, v in assumptions.items()
+        if v.get("category") in {"scalar", "index"}
+    }
+    for owner, raw_list in constraints.items():
+        owner_spec = _lookup_spec(owner, assumptions)
+        if owner_spec is not None and owner_spec.get("category") not in {"scalar", "index"}:
+            return False
+        for raw in raw_list:
+            parts = _REL_SPLIT_RE.split(raw)
+            if len(parts) < 3 or len(parts) % 2 == 0:
+                return False
+            parsed_vals = []
+            for expr_str in parts[0::2]:
+                clean = expr_str.strip()
+                if not clean:
+                    return False
+                try:
+                    parsed = parse_formula(clean, "latex")
+                    expr = ast_to_sympy(parsed.root, symbol_assumptions=scalar_assumptions)
+                except FormulaParseError:
+                    return False
+                if any(s.name not in point for s in expr.free_symbols):
+                    return False
+                subs = {s: point[s.name] for s in expr.free_symbols}
+                try:
+                    val = expr.subs(subs)
+                    if val.has(sympy.zoo, sympy.oo, -sympy.oo, sympy.nan):
+                        return False
+                    cval = complex(val.evalf(30))
+                    if abs(cval.imag) > 1e-18 or not math.isfinite(cval.real):
+                        return False
+                    parsed_vals.append(val)
+                except Exception:
+                    return False
+            ops = parts[1::2]
+            for idx, op in enumerate(ops):
+                if not _compare_rel(parsed_vals[idx], op, parsed_vals[idx + 1]):
+                    return False
+    return True
+
+
+def _scalar_candidate_pool(
+    name: str,
+    spec: dict[str, object],
+    constraints: dict[str, list[str]] | None,
+) -> list[object]:
+    import sympy
+
+    domain = spec.get("domain")
+    is_int = domain == "integer"
+    if spec.get("positive") or domain == "positive":
+        base = [2, 3, 5, 7, 11, 13, 17, 19]
+        if not is_int:
+            base.extend([sympy.Rational(1, 2), sympy.Rational(2, 3), sympy.Rational(3, 2)])
+    elif spec.get("negative"):
+        base = [-2, -3, -5, -7, -11, -13]
+        if not is_int:
+            base.extend([sympy.Rational(-1, 2), sympy.Rational(-3, 2)])
+    elif spec.get("nonnegative") or domain == "non_negative":
+        base = [2, 3, 5, 7, 11] if spec.get("nonzero") else [2, 3, 5, 0, 7]
+        if not is_int:
+            base.extend([sympy.Rational(1, 2), sympy.Rational(3, 2)])
+    elif spec.get("nonzero"):
+        base = [2, -3, 5, -7, 11, -13]
+        if not is_int:
+            base.extend([sympy.Rational(1, 2), sympy.Rational(-2, 3)])
+    else:
+        base = [2, -3, 5, 7, -11, 1]
+
+    extra: list[object] = []
+    if constraints and name in constraints:
+        for raw in constraints[name]:
+            for num_s in _NUM_LIT_RE.findall(raw):
+                n = int(num_s)
+                if abs(n) <= 10_000:
+                    extra.extend([n + 1, n - 1, n + 2, n - 2])
+                    if not is_int:
+                        extra.extend([sympy.Rational(n) + sympy.Rational(1, 2)])
+    seen: set[object] = set()
+    ordered: list[object] = []
+    for raw_v in (*base, *extra):
+        r = sympy.Rational(raw_v) if not isinstance(raw_v, sympy.Basic) else raw_v
+        if r not in seen and _symbol_satisfies_domain(r, spec):
+            seen.add(r)
+            ordered.append(r)
+    return ordered[:14]
+
+
+def _format_sympy_scalar(val: object) -> str | None:
+    import sympy
+
     try:
-        raw = sys.stdin.buffer.read(192 * 1024 + 1)
-        if len(raw) > 192 * 1024:
-            raise ValueError("oversized payload")
-        payload = json.loads(raw)
-        if not isinstance(payload, dict):
-            raise ValueError("invalid payload")
-        keys = set(payload)
-        if not {"formula_a", "formula_b", "format"}.issubset(keys) or not keys.issubset(
-            {"formula_a", "formula_b", "format", "symbol_assumptions"}
+        r = sympy.nsimplify(val, rational=True)
+        if isinstance(r, sympy.Rational) and len(str(r)) <= 64:
+            return str(r)
+    except Exception:
+        pass
+    try:
+        cval = complex(val.evalf(16))  # type: ignore[attr-defined]
+        if abs(cval.imag) <= 1e-18 and math.isfinite(cval.real):
+            s = f"{cval.real:.8g}"
+            if len(s) <= 64 and re.fullmatch(r"^[0-9A-Za-z_.,\[\]\s/+*-]+$", s):
+                return s
+    except Exception:
+        pass
+    return None
+
+
+def _find_scalar_counterexample(
+    parsed_a: ParsedFormula,
+    parsed_b: ParsedFormula,
+    assumptions: dict[str, dict[str, object]],
+    symbol_constraints: dict[str, list[str]] | None,
+) -> dict[str, object] | None:
+    import sympy
+
+    try:
+        lhs_expr = ast_to_sympy(parsed_a.root, symbol_assumptions=assumptions)
+        rhs_expr = ast_to_sympy(parsed_b.root, symbol_assumptions=assumptions)
+    except FormulaParseError:
+        return None
+    if isinstance(lhs_expr, sympy.Eq) or isinstance(rhs_expr, sympy.Eq):
+        return None
+
+    allowed_funcs = {
+        sympy.log,
+        sympy.exp,
+        sympy.sqrt,
+        sympy.sin,
+        sympy.cos,
+        sympy.tan,
+        sympy.sinh,
+        sympy.cosh,
+        sympy.tanh,
+        sympy.Abs,
+        sympy.floor,
+        sympy.ceiling,
+    }
+    for root in (lhs_expr, rhs_expr):
+        for fn_node in root.atoms(sympy.Function):
+            if fn_node.func not in allowed_funcs:
+                return None
+
+    syms = sorted(
+        {s.name for s in (lhs_expr.free_symbols | rhs_expr.free_symbols)},
+    )
+    if not syms or len(syms) > 12:
+        return None
+
+    pools: dict[str, list[object]] = {}
+    for name in syms:
+        spec = _lookup_spec(name, assumptions)
+        if spec is None or spec.get("category") not in {"scalar", "index"}:
+            return None
+        pool = _scalar_candidate_pool(name, spec, symbol_constraints)
+        if not pool:
+            return None
+        pools[name] = pool
+
+    candidate_points: list[dict[str, object]] = []
+    max_len = max(len(p) for p in pools.values())
+    for step in range(max_len):
+        candidate_points.append(
+            {
+                name: pools[name][(step + i) % len(pools[name])]
+                for i, name in enumerate(syms)
+            }
+        )
+    for k in range(len(syms)):
+        candidate_points.append(
+            {
+                name: pools[name][(k + i * 2) % len(pools[name])]
+                for i, name in enumerate(syms)
+            }
+        )
+
+    for pt in candidate_points[:24]:
+        if not _point_satisfies_constraints(pt, symbol_constraints, assumptions):
+            continue
+        subs_lhs = {s: pt[s.name] for s in lhs_expr.free_symbols}
+        subs_rhs = {s: pt[s.name] for s in rhs_expr.free_symbols}
+        try:
+            lval = lhs_expr.subs(subs_lhs)
+            rval = rhs_expr.subs(subs_rhs)
+            if lval.free_symbols or rval.free_symbols:
+                continue
+            if lval.has(sympy.zoo, sympy.oo, -sympy.oo, sympy.nan) or rval.has(
+                sympy.zoo, sympy.oo, -sympy.oo, sympy.nan
+            ):
+                continue
+            lc = complex(lval.evalf(30))
+            rc = complex(rval.evalf(30))
+            dc = complex((lval - rval).evalf(30))
+            if not (math.isfinite(lc.real) and math.isfinite(rc.real) and math.isfinite(dc.real)):
+                continue
+            if any(
+                (_lookup_spec(n, assumptions) or {}).get("domain") != "complex" for n in syms
+            ) and (abs(lc.imag) > 1e-18 or abs(rc.imag) > 1e-18):
+                continue
+            scale = max(1.0, abs(lc.real), abs(rc.real))
+            if abs(dc.real) <= 1e-6 * scale and abs(dc.imag) <= 1e-6 * scale:
+                continue
+            if sympy.simplify(lval - rval) == 0:
+                continue
+        except Exception:
+            continue
+
+        assign_fmt = {n: _format_sympy_scalar(pt[n]) for n in syms}
+        l_str = _format_sympy_scalar(lval)
+        r_str = _format_sympy_scalar(rval)
+        d_str = _format_sympy_scalar(lval - rval)
+        if (
+            all(v is not None for v in assign_fmt.values())
+            and l_str is not None
+            and r_str is not None
+            and d_str is not None
+            and d_str not in {"0", "0.0", "-0"}
         ):
-            raise ValueError("invalid payload")
-        if not isinstance(payload["formula_a"], str) or not isinstance(payload["formula_b"], str):
-            raise ValueError("invalid formula")
-        if payload["format"] not in {"latex", "mathml"}:
-            raise ValueError("invalid format")
-        assumptions = _validate_assumptions(payload.get("symbol_assumptions"))
-        parsed_a = parse_formula(payload["formula_a"], payload["format"])
-        parsed_b = parse_formula(payload["formula_b"], payload["format"])
+            return {
+                "outcome": "refuted",
+                "counterexample": {
+                    "method": "numeric_substitution",
+                    "assignments": {k: str(v) for k, v in assign_fmt.items()},
+                    "lhs_value": l_str,
+                    "rhs_value": r_str,
+                    "difference": d_str,
+                },
+            }
+    return None
+
+
+def _mat_add(a: _MAT2, b: _MAT2, sign: int = 1) -> _MAT2:
+    return (
+        (a[0][0] + sign * b[0][0], a[0][1] + sign * b[0][1]),
+        (a[1][0] + sign * b[1][0], a[1][1] + sign * b[1][1]),
+    )
+
+
+def _mat_mul(a: _MAT2, b: _MAT2) -> _MAT2:
+    return (
+        (a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1]),
+        (a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1]),
+    )
+
+
+def _mat_scale(a: _MAT2, s: Fraction) -> _MAT2:
+    return ((a[0][0] * s, a[0][1] * s), (a[1][0] * s, a[1][1] * s))
+
+
+def _mat_transpose(a: _MAT2) -> _MAT2:
+    return ((a[0][0], a[1][0]), (a[0][1], a[1][1]))
+
+
+def _mat_inv(a: _MAT2) -> _MAT2 | None:
+    det = a[0][0] * a[1][1] - a[0][1] * a[1][0]
+    if det == 0:
+        return None
+    return (
+        (a[1][1] / det, -a[0][1] / det),
+        (-a[1][0] / det, a[0][0] / det),
+    )
+
+
+def _mat_identity() -> _MAT2:
+    return ((Fraction(1), Fraction(0)), (Fraction(0), Fraction(1)))
+
+
+def _mat_zero() -> _MAT2:
+    return ((Fraction(0), Fraction(0)), (Fraction(0), Fraction(0)))
+
+
+def _is_mat(val: object) -> bool:
+    return isinstance(val, tuple) and len(val) == 2 and isinstance(val[0], tuple)
+
+
+def _eval_matrix_ast(
+    node: AstNode,
+    env: dict[str, object],
+) -> object | None:
+    k = node.kind
+    if k == "style" and len(node.children) == 1:
+        return _eval_matrix_ast(node.children[0], env)
+    if k == "number" and node.value is not None:
+        return Fraction(node.value)
+    if k == "symbol" and node.value:
+        return env.get(node.value)
+    if k == "subscript" and len(node.children) == 2 and node.children[0].kind == "symbol":
+        base = node.children[0].value
+        idx = node.children[1]
+        if base and idx.kind in {"symbol", "number"} and idx.value:
+            joined = f"{base}_{idx.value}"
+            if joined in env:
+                return env[joined]
+            if base in env:
+                return env[base]
+        return None
+    if k == "negate" and len(node.children) == 1:
+        val = _eval_matrix_ast(node.children[0], env)
+        if val is None:
+            return None
+        return _mat_scale(val, Fraction(-1)) if _is_mat(val) else -val  # type: ignore[operator]
+    if k == "add" and len(node.children) >= 2:
+        vals = [_eval_matrix_ast(ch, env) for ch in node.children]
+        if any(v is None for v in vals):
+            return None
+        acc = vals[0]
+        for nxt in vals[1:]:
+            if _is_mat(acc) and _is_mat(nxt):
+                acc = _mat_add(acc, nxt)  # type: ignore[arg-type]
+            elif not _is_mat(acc) and not _is_mat(nxt):
+                acc = acc + nxt  # type: ignore[operator]
+            elif _is_mat(acc) and nxt == 0:
+                continue
+            elif acc == 0 and _is_mat(nxt):
+                acc = nxt
+            else:
+                return None
+        return acc
+    if k == "multiply" and len(node.children) >= 2:
+        vals = [_eval_matrix_ast(ch, env) for ch in node.children]
+        if any(v is None for v in vals):
+            return None
+        acc = vals[0]
+        for nxt in vals[1:]:
+            if _is_mat(acc) and _is_mat(nxt):
+                acc = _mat_mul(acc, nxt)  # type: ignore[arg-type]
+            elif _is_mat(acc) and not _is_mat(nxt):
+                acc = _mat_scale(acc, nxt)  # type: ignore[arg-type]
+            elif not _is_mat(acc) and _is_mat(nxt):
+                acc = _mat_scale(nxt, acc)  # type: ignore[arg-type]
+            elif not _is_mat(acc) and not _is_mat(nxt):
+                acc = acc * nxt  # type: ignore[operator]
+            else:
+                return None
+        return acc
+    if k == "divide" and len(node.children) == 2:
+        lhs = _eval_matrix_ast(node.children[0], env)
+        rhs = _eval_matrix_ast(node.children[1], env)
+        if lhs is None or rhs is None or _is_mat(rhs) or rhs == 0:
+            return None
+        if _is_mat(lhs):
+            return _mat_scale(lhs, Fraction(1) / rhs)  # type: ignore[arg-type]
+        return lhs / rhs  # type: ignore[operator]
+    if k == "power" and len(node.children) == 2:
+        base = _eval_matrix_ast(node.children[0], env)
+        if base is None:
+            return None
+        if node.attribute("operation") == "transpose":
+            return _mat_transpose(base) if _is_mat(base) else base  # type: ignore[arg-type]
+        exp_val = _eval_matrix_ast(node.children[1], env)
+        if (
+            not isinstance(exp_val, Fraction)
+            or exp_val.denominator != 1
+            or abs(exp_val.numerator) > 6
+        ):
+            return None
+        exp = exp_val.numerator
+        if _is_mat(base):
+            if exp == 0:
+                return _mat_identity()
+            if exp < 0:
+                inv = _mat_inv(base)  # type: ignore[arg-type]
+                if inv is None:
+                    return None
+                base = inv
+                exp = -exp
+            res = _mat_identity()
+            for _ in range(exp):
+                res = _mat_mul(res, base)  # type: ignore[arg-type]
+            return res
+        if base == 0 and exp <= 0:
+            return None
+        return base**exp  # type: ignore[operator]
+    if k == "call" and len(node.children) == 2:
+        callee = _eval_matrix_ast(node.children[0], env)
+        arg = _eval_matrix_ast(node.children[1], env)
+        if callee is None or arg is None:
+            return None
+        if _is_mat(callee) and _is_mat(arg):
+            return _mat_mul(callee, arg)  # type: ignore[arg-type]
+        if _is_mat(callee) and not _is_mat(arg):
+            return _mat_scale(callee, arg)  # type: ignore[arg-type]
+        if not _is_mat(callee) and _is_mat(arg):
+            return _mat_scale(arg, callee)  # type: ignore[arg-type]
+        return callee * arg  # type: ignore[operator]
+    return None
+
+
+def _fmt_mat_or_scalar(val: object) -> str:
+    if isinstance(val, Fraction):
+        return str(val)
+    assert isinstance(val, tuple)
+    return f"[[{val[0][0]},{val[0][1]}],[{val[1][0]},{val[1][1]}]]"
+
+
+def _find_matrix_counterexample(
+    parsed_a: ParsedFormula,
+    parsed_b: ParsedFormula,
+    assumptions: dict[str, dict[str, object]],
+    symbol_constraints: dict[str, list[str]] | None,
+) -> dict[str, object] | None:
+    import sympy
+
+    if parsed_a.root.kind == "equals" or parsed_b.root.kind == "equals":
+        return None
+    if any(
+        spec.get("category") in {"vector", "tensor", "function", "distribution"}
+        for spec in assumptions.values()
+    ):
+        return None
+    if symbol_constraints:
+        for owner in symbol_constraints:
+            spec = _lookup_spec(owner, assumptions)
+            if spec is not None and spec.get("category") == "matrix":
+                return None
+
+    symbols_seen: list[str] = sorted(
+        {
+            *(v for v in parsed_a.free_variables),
+            *(v for v in parsed_b.free_variables),
+        }
+    )
+    if not symbols_seen or len(symbols_seen) > 10:
+        return None
+
+    env: dict[str, object] = {}
+    scalar_pt: dict[str, object] = {}
+    mat_idx = 0
+    for s_idx, name in enumerate(symbols_seen):
+        spec = _lookup_spec(name, assumptions)
+        if spec is None:
+            return None
+        if spec.get("category") == "matrix":
+            env[name] = _MATRIX_POOL[mat_idx % len(_MATRIX_POOL)]
+            mat_idx += 1
+        elif spec.get("category") in {"scalar", "index"}:
+            pool = _scalar_candidate_pool(name, spec, symbol_constraints)
+            if not pool:
+                return None
+            val = pool[s_idx % len(pool)]
+            scalar_pt[name] = val
+            env[name] = Fraction(int(val.p), int(val.q))  # type: ignore[attr-defined]
+        else:
+            return None
+
+    if scalar_pt and not _point_satisfies_constraints(scalar_pt, symbol_constraints, assumptions):
+        # Try finding a satisfying scalar point with matrix fixtures.
+        scalar_names = list(scalar_pt)
+        matched = False
+        for offset in range(12):
+            trial = {
+                n: _scalar_candidate_pool(
+                    n, _lookup_spec(n, assumptions) or {}, symbol_constraints
+                )[
+                    offset
+                    % len(
+                        _scalar_candidate_pool(
+                            n, _lookup_spec(n, assumptions) or {}, symbol_constraints
+                        )
+                    )
+                ]
+                for n in scalar_names
+            }
+            if _point_satisfies_constraints(trial, symbol_constraints, assumptions):
+                for n, v in trial.items():
+                    env[n] = Fraction(int(v.p), int(v.q))  # type: ignore[attr-defined]
+                matched = True
+                break
+        if not matched:
+            return None
+
+    lhs = _eval_matrix_ast(parsed_a.root, env)
+    rhs = _eval_matrix_ast(parsed_b.root, env)
+    if lhs is None or rhs is None:
+        return None
+    if _is_mat(lhs) != _is_mat(rhs):
+        return None
+    if lhs == rhs:
+        return None
+
+    diff = (
+        _mat_add(lhs, rhs, sign=-1)
+        if _is_mat(lhs)
+        else (lhs - rhs)  # type: ignore[arg-type, operator]
+    )
+    if diff == _mat_zero() or diff == 0:
+        return None
+
+    assignments = {
+        name: _fmt_mat_or_scalar(env[name])
+        for name in symbols_seen
+    }
+    lhs_s = _fmt_mat_or_scalar(lhs)
+    rhs_s = _fmt_mat_or_scalar(rhs)
+    diff_s = _fmt_mat_or_scalar(diff)
+    if max(len(lhs_s), len(rhs_s), len(diff_s)) > 128 or any(
+        len(v) > 128 for v in assignments.values()
+    ):
+        return None
+    _ = sympy  # imported only when needed earlier
+    return {
+        "outcome": "refuted",
+        "counterexample": {
+            "method": "matrix_counterexample",
+            "assignments": assignments,
+            "lhs_value": lhs_s,
+            "rhs_value": rhs_s,
+            "difference": diff_s,
+        },
+    }
+
+
+def _evaluate_pair(
+    formula_a: str,
+    formula_b: str,
+    fmt: str,
+    assumptions: dict[str, dict[str, object]] | None,
+    *,
+    sample_counterexamples: bool = False,
+    symbol_constraints: dict[str, list[str]] | None = None,
+) -> dict[str, object]:
+    try:
+        parsed_a = parse_formula(formula_a, fmt)  # type: ignore[arg-type]
+        parsed_b = parse_formula(formula_b, fmt)  # type: ignore[arg-type]
 
         result: dict[str, object] | None = None
         if _should_prefer_egraph(parsed_a.root, parsed_b.root, assumptions):
@@ -225,13 +832,105 @@ def main() -> int:
                 )
                 if eg_result is not None and eg_result.get("outcome") == "supported":
                     result = eg_result
-                elif sympy_error is not None:
+                elif sympy_error is not None and not (
+                    sample_counterexamples and assumptions
+                ):
                     raise sympy_error
+
+        if (
+            sample_counterexamples
+            and assumptions
+            and result.get("outcome") == "unknown"
+            and parsed_a.root.kind != "equals"
+            and parsed_b.root.kind != "equals"
+        ):
+            ce = (
+                _find_matrix_counterexample(parsed_a, parsed_b, assumptions, symbol_constraints)
+                if _has_matrix_or_transpose(parsed_a.root, assumptions)
+                or _has_matrix_or_transpose(parsed_b.root, assumptions)
+                else _find_scalar_counterexample(
+                    parsed_a, parsed_b, assumptions, symbol_constraints
+                )
+            )
+            if ce is not None:
+                return ce
+        return result
     except FormulaParseError as exc:
-        result = {"outcome": "unsupported", "error_code": exc.code}
+        return {"outcome": "unsupported", "error_code": exc.code}
     except Exception:
-        result = {"outcome": "error", "error_code": "WORKER_EXCEPTION"}
-    sys.stdout.write(json.dumps(result, separators=(",", ":")))
+        return {"outcome": "error", "error_code": "WORKER_EXCEPTION"}
+
+
+def main() -> int:
+    try:
+        raw = sys.stdin.buffer.read(192 * 1024 + 1)
+        if len(raw) > 192 * 1024:
+            raise ValueError("oversized payload")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("invalid payload")
+        keys = set(payload)
+        allowed_opt = {"symbol_assumptions", "sample_counterexamples", "symbol_constraints"}
+        if payload.get("format") not in {"latex", "mathml"}:
+            raise ValueError("invalid format")
+        fmt = str(payload["format"])
+        assumptions = _validate_assumptions(payload.get("symbol_assumptions"))
+        sample_ce = payload.get("sample_counterexamples", False)
+        if type(sample_ce) is not bool:
+            raise ValueError("invalid sample_counterexamples")
+        constraints = _validate_constraints(payload.get("symbol_constraints"))
+
+        if "steps" in keys:
+            if not {"steps", "format"}.issubset(keys) or not keys.issubset(
+                {"steps", "format", *allowed_opt}
+            ):
+                raise ValueError("invalid batch payload")
+            steps = payload.get("steps")
+            if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
+                raise ValueError("invalid batch steps")
+            validated_steps: list[tuple[str, str]] = []
+            for step in steps:
+                if (
+                    not isinstance(step, dict)
+                    or set(step) != {"formula_a", "formula_b"}
+                    or not isinstance(step.get("formula_a"), str)
+                    or not isinstance(step.get("formula_b"), str)
+                ):
+                    raise ValueError("invalid batch step item")
+                validated_steps.append((step["formula_a"], step["formula_b"]))
+            output: dict[str, object] = {
+                "results": [
+                    _evaluate_pair(
+                        fa,
+                        fb,
+                        fmt,
+                        assumptions,
+                        sample_counterexamples=sample_ce,
+                        symbol_constraints=constraints,
+                    )
+                    for fa, fb in validated_steps
+                ]
+            }
+        else:
+            if not {"formula_a", "formula_b", "format"}.issubset(keys) or not keys.issubset(
+                {"formula_a", "formula_b", "format", *allowed_opt}
+            ):
+                raise ValueError("invalid payload")
+            if not isinstance(payload["formula_a"], str) or not isinstance(
+                payload["formula_b"], str
+            ):
+                raise ValueError("invalid formula")
+            output = _evaluate_pair(
+                payload["formula_a"],
+                payload["formula_b"],
+                fmt,
+                assumptions,
+                sample_counterexamples=sample_ce,
+                symbol_constraints=constraints,
+            )
+    except Exception:
+        output = {"outcome": "error", "error_code": "WORKER_EXCEPTION"}
+    sys.stdout.write(json.dumps(output, separators=(",", ":")))
     return 0
 
 

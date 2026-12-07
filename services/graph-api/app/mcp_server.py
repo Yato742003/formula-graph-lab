@@ -34,13 +34,20 @@ from typing import Annotated, Literal
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 from app.context_disambiguator import disambiguate_equation_context, synthesize_exploratory_reviews
 from app.evidence_store import Neo4jEvidenceStore
 from app.formula_ast import FormulaFormat, FormulaParseError, ast_node_count, parse_formula
 from app.lean_formalizer import audit_lean4_declaration, generate_lean4_export
+from app.mcp_oauth import (
+    FormulaGraphOAuthProvider,
+    build_transport_security,
+    is_loopback_host,
+)
 from app.models import EvidenceSearchRequest
-from app.sandbox import configured_image, run_sandbox
+from app.sandbox import configured_image, run_sandbox, validate_worker_result
 from app.search import EvidenceSearchService, SearchCursorCodec
 from app.slt_opt import annotate_w3c_intent, build_slt
 from app.symbol_contracts import (
@@ -85,6 +92,13 @@ _ALLOWLISTED_ENV_FILE_KEYS = frozenset(
         "FGL_SANDBOX_IMAGE",
         "FGL_MCP_WORKSPACE_ID",
         "FGL_MCP_ALLOW_LOCAL_SUBPROCESS",
+        "FGL_MCP_ALLOWED_HOSTS",
+        "FGL_MCP_ALLOWED_ORIGINS",
+        "FGL_MCP_OAUTH_ENABLED",
+        "FGL_MCP_OAUTH_ISSUER_URL",
+        "FGL_MCP_OAUTH_OWNER_SECRET",
+        "FGL_MCP_OAUTH_SIGNING_SECRET",
+        "FGL_MCP_OAUTH_STATE_FILE",
     }
 )
 _DETERMINISTIC_REVIEW_TIME = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
@@ -112,6 +126,67 @@ class SymbolContractInput(BaseModel):
     shape: list[int | str] | None = Field(default=None, max_length=16)
     domain: SymbolDomain = "real"
     constraints: list[str] = Field(default_factory=list, max_length=16)
+
+
+class LeanAssumptionEntry(BaseModel):
+    """Structured Lean 4 assumption binder type paired with its source/author citation."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    prop: str = Field(
+        min_length=1,
+        max_length=500,
+        description="Lean proposition type, e.g. '0 < a + b + 1'.",
+    )
+    citation: str = Field(
+        min_length=1,
+        max_length=500,
+        description="Citation or author ruling note.",
+    )
+
+
+def _normalize_assumption_mapping(
+    entries: list[LeanAssumptionEntry] | dict[str, str] | None,
+) -> dict[str, str] | None:
+    if not entries:
+        return None
+    if isinstance(entries, dict):
+        return dict(entries)
+    normalized: dict[str, str] = {}
+    for entry in entries:
+        item = (
+            entry
+            if isinstance(entry, LeanAssumptionEntry)
+            else LeanAssumptionEntry.model_validate(entry)
+        )
+        normalized[item.prop] = item.citation
+    return normalized or None
+
+
+def _allow_counterexample_sampling(reviews: list[ContractReview], requested: bool) -> bool:
+    if not requested:
+        return False
+    for review in reviews:
+        contract = review.reviewed_contract
+        if (
+            review.decision == "accepted"
+            and contract is not None
+            and contract.category == "matrix"
+            and contract.shape is not None
+            and tuple(contract.shape) == (1, 1)
+        ):
+            # 1x1 matrices commute; 2x2 counterexamples must not refute 1x1 matrix expressions.
+            return False
+    return True
+
+
+def _extract_symbol_constraints(reviews: list[ContractReview]) -> dict[str, list[str]] | None:
+    constraints: dict[str, list[str]] = {}
+    for review in reviews:
+        contract = review.reviewed_contract
+        if review.decision == "accepted" and contract is not None and contract.constraints:
+            constraints[review.symbol_name] = list(contract.constraints)
+    return constraints or None
 
 
 def _truthy_env(name: str) -> bool:
@@ -355,13 +430,62 @@ def _contract_presets_catalog() -> dict[str, object]:
     }
 
 
+def _split_csv_env(name: str) -> list[str]:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 def create_mcp_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
     allow_local_subprocess: bool = False,
+    allowed_hosts: list[str] | None = None,
+    allowed_origins: list[str] | None = None,
+    oauth_enabled: bool = False,
+    oauth_issuer_url: str | None = None,
+    oauth_owner_secret: str | None = None,
+    oauth_signing_secret: str | None = None,
+    oauth_state_file: str | Path | None = None,
+    allow_unauthenticated_http: bool = False,
 ) -> FastMCP:
     """Construct a configured FormulaGraph Lab ``FastMCP`` instance."""
+    if not is_loopback_host(host) and not oauth_enabled and not allow_unauthenticated_http:
+        raise ValueError(
+            "Binding streamable-http to a non-loopback host requires OAuth 2.1 "
+            "(--oauth / FGL_MCP_OAUTH_ENABLED=true). Pass --allow-unauthenticated-http "
+            "only inside an isolated private network."
+        )
+
+    oauth_provider: FormulaGraphOAuthProvider | None = None
+    if oauth_enabled:
+        if not oauth_issuer_url:
+            raise ValueError(
+                "OAuth 2.1 requires --issuer-url or FGL_MCP_OAUTH_ISSUER_URL."
+            )
+        if not oauth_owner_secret:
+            raise ValueError(
+                "OAuth 2.1 requires FGL_MCP_OAUTH_OWNER_SECRET (>= 32 UTF-8 bytes)."
+            )
+        if not oauth_signing_secret:
+            raise ValueError(
+                "OAuth 2.1 requires FGL_MCP_OAUTH_SIGNING_SECRET (>= 32 UTF-8 bytes)."
+            )
+        oauth_provider = FormulaGraphOAuthProvider(
+            issuer_url=oauth_issuer_url,
+            owner_secret=oauth_owner_secret,
+            signing_secret=oauth_signing_secret,
+            state_file=oauth_state_file,
+        )
+
+    transport_security = build_transport_security(
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+        issuer_url=oauth_provider.issuer_url if oauth_provider else oauth_issuer_url,
+    )
+
     server = FastMCP(
         name=SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
@@ -369,7 +493,30 @@ def create_mcp_server(
         port=port,
         stateless_http=True,
         json_response=True,
+        transport_security=transport_security,
+        auth_server_provider=oauth_provider,
+        auth=oauth_provider.build_auth_settings() if oauth_provider else None,
     )
+
+    @server.custom_route("/health", methods=["GET"])
+    async def health_check(_request: Request) -> Response:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "service": SERVER_NAME,
+                "oauth_enabled": oauth_provider is not None,
+            }
+        )
+
+    if oauth_provider is not None:
+
+        @server.custom_route("/oauth/consent", methods=["GET"], include_in_schema=False)
+        async def oauth_consent_get(request: Request) -> Response:
+            return await oauth_provider.handle_consent_get(request)
+
+        @server.custom_route("/oauth/consent", methods=["POST"], include_in_schema=False)
+        async def oauth_consent_post(request: Request) -> Response:
+            return await oauth_provider.handle_consent_post(request)
 
     @server.resource(
         "fgl://policy/epistemic-boundaries",
@@ -744,6 +891,17 @@ def create_mcp_server(
                 description="Optional following prose for context inference.",
             ),
         ] = None,
+        find_counterexample: Annotated[
+            bool,
+            Field(
+                default=True,
+                description=(
+                    "When True (default) and symbolic comparison is inconclusive, probe bounded "
+                    "constraint-admissible scalar/matrix assignments inside the worker to surface "
+                    "concrete counterexamples."
+                ),
+            ),
+        ] = True,
         response_format: Annotated[
             ResponseFormat,
             Field(default="json", description="Output format: 'json' or 'markdown'."),
@@ -836,18 +994,129 @@ def create_mcp_server(
         merged_obligations: dict[str, dict[str, object]] = {}
         collected_domain_models = []
 
-        for idx in range(len(chain_all) - 1):
-            lhs = chain_all[idx]
-            rhs = chain_all[idx + 1]
-            check = run_symbolic_check(
-                lhs,
-                rhs,
-                source_format="latex",
-                timeout_ms=timeout_ms,
-                worker_runner=worker_runner,
-                contract_reviews=reviews,
-                contract_review_scope=scope if reviews else None,
-            )
+        enable_ce = _allow_counterexample_sampling(reviews, find_counterexample)
+        sym_constraints = _extract_symbol_constraints(reviews)
+        pairs = [(idx, chain_all[idx], chain_all[idx + 1]) for idx in range(len(chain_all) - 1)]
+        step_checks: list = []
+
+        if len(pairs) > 1 and exec_mode != "preflight_only":
+            batch_queue: list[tuple[int, dict[str, object]]] = []
+
+            def _capture_runner(
+                idx_ref: int,
+                payload: dict[str, object],
+                *,
+                timeout_ms: int,
+            ) -> dict[str, object]:
+                _ = timeout_ms
+                batch_queue.append((idx_ref, payload))
+                return {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}}
+
+            for idx, lhs, rhs in pairs:
+                preflight_check = run_symbolic_check(
+                    lhs,
+                    rhs,
+                    source_format="latex",
+                    timeout_ms=timeout_ms,
+                    worker_runner=partial(_capture_runner, idx),
+                    contract_reviews=reviews,
+                    contract_review_scope=scope if reviews else None,
+                    sample_counterexamples=enable_ce,
+                    symbol_constraints=sym_constraints,
+                )
+                step_checks.append(preflight_check)
+
+            if batch_queue:
+                first_payload = batch_queue[0][1]
+                batch_payload: dict[str, object] = {
+                    "steps": [
+                        {"formula_a": p["formula_a"], "formula_b": p["formula_b"]}
+                        for _, p in batch_queue
+                    ],
+                    "format": "latex",
+                }
+                if "symbol_assumptions" in first_payload:
+                    batch_payload["symbol_assumptions"] = first_payload["symbol_assumptions"]
+                if enable_ce and "symbol_assumptions" in first_payload:
+                    batch_payload["sample_counterexamples"] = True
+                    if sym_constraints:
+                        batch_payload["symbol_constraints"] = sym_constraints
+                batch_timeout_ms = min(30_000, max(timeout_ms, timeout_ms * len(batch_queue)))
+                raw_batch = worker_runner(batch_payload, timeout_ms=batch_timeout_ms)
+                if exec_mode == "local_bounded_subprocess":
+                    raw_batch = validate_worker_result(
+                        json.dumps(raw_batch, allow_nan=False).encode("utf-8")
+                    )
+                batch_results = raw_batch.get("results") if isinstance(raw_batch, dict) else None
+                if isinstance(batch_results, list) and len(batch_results) == len(batch_queue):
+                    for (step_idx, _), item in zip(batch_queue, batch_results, strict=True):
+                        pre = step_checks[step_idx]
+                        out = item.get("outcome") if isinstance(item, dict) else "error"
+                        if out not in {
+                            "supported", "refuted", "unknown", "unsupported", "timeout", "error",
+                        }:
+                            item = {"outcome": "error", "error_code": "INVALID_WORKER_RESPONSE"}
+                            out = "error"
+                        step_checks[step_idx] = pre.model_copy(
+                            update={
+                                "outcome": out,
+                                "witness": (
+                                    item.get("witness")
+                                    if isinstance(item.get("witness"), dict)
+                                    else None
+                                ),
+                                "counterexample": (
+                                    item.get("counterexample")
+                                    if isinstance(item.get("counterexample"), dict)
+                                    else None
+                                ),
+                                "error_code": (
+                                    item.get("error_code")
+                                    if isinstance(item.get("error_code"), str)
+                                    else None
+                                ),
+                            }
+                        )
+                else:
+                    fallback_err = (
+                        raw_batch.get("error_code")
+                        if isinstance(raw_batch, dict)
+                        and isinstance(raw_batch.get("error_code"), str)
+                        else "INVALID_WORKER_RESPONSE"
+                    )
+                    fallback_out = (
+                        raw_batch.get("outcome")
+                        if isinstance(raw_batch, dict)
+                        and raw_batch.get("outcome") in {"timeout", "error"}
+                        else "error"
+                    )
+                    for step_idx, _ in batch_queue:
+                        step_checks[step_idx] = step_checks[step_idx].model_copy(
+                            update={
+                                "outcome": fallback_out,
+                                "witness": None,
+                                "counterexample": None,
+                                "error_code": fallback_err,
+                            }
+                        )
+        else:
+            for _, lhs, rhs in pairs:
+                step_checks.append(
+                    run_symbolic_check(
+                        lhs,
+                        rhs,
+                        source_format="latex",
+                        timeout_ms=timeout_ms,
+                        worker_runner=worker_runner,
+                        contract_reviews=reviews,
+                        contract_review_scope=scope if reviews else None,
+                        sample_counterexamples=enable_ce,
+                        symbol_constraints=sym_constraints,
+                    )
+                )
+
+        for idx, lhs, rhs in pairs:
+            check = step_checks[idx]
             step_domain_status = check.vector.domain
             all_domain_statuses.append(step_domain_status)
 
@@ -1068,17 +1337,25 @@ def create_mcp_server(
             ),
         ],
         standing_assumptions: Annotated[
-            dict[str, str] | None,
+            list[LeanAssumptionEntry] | dict[str, str] | None,
             Field(
                 default=None,
-                description="Optional mapping of standing Lean prop -> citation string.",
+                description=(
+                    "Optional standing assumptions; prefer list format "
+                    "[{\"prop\": \"0 < a + b + 1\", \"citation\": \"Sec 2\"}] "
+                    "(or {prop: citation} mapping)."
+                ),
             ),
         ] = None,
         author_rulings: Annotated[
-            dict[str, str] | None,
+            list[LeanAssumptionEntry] | dict[str, str] | None,
             Field(
                 default=None,
-                description="Optional mapping of author-ruled Lean prop -> citation string.",
+                description=(
+                    "Optional author rulings; prefer list format "
+                    "[{\"prop\": \"a ≠ 0\", \"citation\": \"Author ruling\"}] "
+                    "(or {prop: citation} mapping)."
+                ),
             ),
         ] = None,
         kernel_checked: Annotated[
@@ -1114,13 +1391,15 @@ def create_mcp_server(
                 response_format=response_format,
             )
         try:
+            standing_map = _normalize_assumption_mapping(standing_assumptions)
+            rulings_map = _normalize_assumption_mapping(author_rulings)
             report = audit_lean4_declaration(
                 lean_code=lean_code,
                 source_formula=source_latex,
                 target_formula=target_latex,
                 contract_reviews=reviews,
-                standing_assumptions=standing_assumptions,
-                author_rulings=author_rulings,
+                standing_assumptions=standing_map,
+                author_rulings=rulings_map,
                 scope=scope,
                 kernel_checked=kernel_checked,
                 kernel_axioms=kernel_axioms,
@@ -1247,6 +1526,19 @@ def create_mcp_server(
 mcp = create_mcp_server()
 
 
+def _default_port() -> int:
+    raw = os.getenv("PORT", "").strip()
+    if raw:
+        try:
+            port = int(raw)
+        except ValueError as exc:
+            raise ValueError(f"Invalid PORT environment variable: {raw!r}") from exc
+        if 1 <= port <= 65535:
+            return port
+        raise ValueError(f"PORT environment variable out of range 1..65535: {port}")
+    return 8765
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="fgl-mcp",
@@ -1266,8 +1558,61 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--port",
         type=int,
-        default=8765,
-        help="Bind port for streamable-http transport (default: 8765).",
+        default=None,
+        help="Bind port for streamable-http transport (default: $PORT or 8765).",
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        dest="allowed_hosts",
+        default=[],
+        help=(
+            "Explicit public Host header to allow under DNS rebinding protection "
+            "(repeatable; also reads comma-separated FGL_MCP_ALLOWED_HOSTS)."
+        ),
+    )
+    parser.add_argument(
+        "--allowed-origin",
+        action="append",
+        dest="allowed_origins",
+        default=[],
+        help=(
+            "Explicit Origin header (https://...) to allow under DNS rebinding protection "
+            "(repeatable; also reads comma-separated FGL_MCP_ALLOWED_ORIGINS)."
+        ),
+    )
+    parser.add_argument(
+        "--oauth",
+        action="store_true",
+        help=(
+            "Enable built-in OAuth 2.1 (PKCE + DCR + owner consent) for streamable-http "
+            "(also enabled by FGL_MCP_OAUTH_ENABLED=true)."
+        ),
+    )
+    parser.add_argument(
+        "--issuer-url",
+        default=None,
+        help=(
+            "Public HTTPS issuer URL for OAuth 2.1 metadata (e.g. https://mcp.example.com; "
+            "also reads FGL_MCP_OAUTH_ISSUER_URL)."
+        ),
+    )
+    parser.add_argument(
+        "--oauth-state-file",
+        default=None,
+        help=(
+            "JSON file persisting DCR clients and revoked token IDs across restarts "
+            "(also reads FGL_MCP_OAUTH_STATE_FILE; defaults to .logs/fgl-mcp-oauth-state.json "
+            "on loopback hosts)."
+        ),
+    )
+    parser.add_argument(
+        "--allow-unauthenticated-http",
+        action="store_true",
+        help=(
+            "Explicitly allow unauthenticated streamable-http on a non-loopback host "
+            "(use only behind a private IAM/VPN gateway)."
+        ),
     )
     parser.add_argument(
         "--allow-local-subprocess",
@@ -1292,10 +1637,30 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.env_file:
         _load_allowlisted_env_file(args.env_file)
+    port = args.port if args.port is not None else _default_port()
+    allowed_hosts = [*_split_csv_env("FGL_MCP_ALLOWED_HOSTS"), *args.allowed_hosts]
+    allowed_origins = [*_split_csv_env("FGL_MCP_ALLOWED_ORIGINS"), *args.allowed_origins]
+    oauth_enabled = bool(args.oauth or _truthy_env("FGL_MCP_OAUTH_ENABLED"))
+    issuer_url = args.issuer_url or os.getenv("FGL_MCP_OAUTH_ISSUER_URL", "").strip() or None
+    oauth_state_file = (
+        args.oauth_state_file
+        or os.getenv("FGL_MCP_OAUTH_STATE_FILE", "").strip()
+        or None
+    )
+    if oauth_enabled and oauth_state_file is None and is_loopback_host(args.host):
+        oauth_state_file = str(Path(".logs") / "fgl-mcp-oauth-state.json")
     server = create_mcp_server(
         host=args.host,
-        port=args.port,
+        port=port,
         allow_local_subprocess=args.allow_local_subprocess,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+        oauth_enabled=oauth_enabled,
+        oauth_issuer_url=issuer_url,
+        oauth_owner_secret=os.getenv("FGL_MCP_OAUTH_OWNER_SECRET", "").strip() or None,
+        oauth_signing_secret=os.getenv("FGL_MCP_OAUTH_SIGNING_SECRET", "").strip() or None,
+        oauth_state_file=oauth_state_file,
+        allow_unauthenticated_http=args.allow_unauthenticated_http,
     )
     server.run(transport=args.transport)
     return 0

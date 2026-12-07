@@ -290,6 +290,20 @@ class TestShapeCompatibility:
         assert len(errors) == 1
         assert "broadcast" in errors[0].message.lower()
 
+    def test_cascading_matrix_contraction_and_broadcast_errors_both_reported(self):
+        """Inner contraction mismatch does not suppress outer matrix + scalar error."""
+        contracts = [
+            SymbolContract(name="A", category="matrix", shape=(2, 3)),
+            SymbolContract(name="B", category="matrix", shape=(4, 2)),
+            SymbolContract(name="c", category="scalar", shape=()),
+        ]
+        shape, errors = infer_expression_shape(contracts, parse_formula("A B + c"))
+        assert shape is None
+        messages = " | ".join(err.message.lower() for err in errors)
+        assert len(errors) == 2
+        assert "inner dimension mismatch" in messages
+        assert "broadcast" in messages
+
 
 # ───────────────────────────────────────────────────────────────────
 # Denominator domain

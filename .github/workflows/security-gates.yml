@@ -17,6 +17,8 @@ jobs:
             dockerfile: Dockerfile.sandbox
           - name: performer-worker
             dockerfile: Dockerfile.performer.sandbox
+          - name: mcp-server
+            dockerfile: Dockerfile.mcp
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build -f services/graph-api/${{ matrix.dockerfile }} -t fgl-scan:${{ matrix.name }} services/graph-api

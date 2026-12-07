@@ -246,7 +246,43 @@ def _collect_ast_symbols(node: AstNode) -> set[str]:
     return names
 
 
-def ast_to_lean4(node: AstNode) -> tuple[str, set[str]]:
+def _resolve_implicit_mul_contract(
+    callee: AstNode,
+    accepted_contracts: Mapping[str, ContractReview] | None,
+) -> ContractReview | None:
+    """Return an accepted scalar/index contract when ``callee`` is a variable, not a function."""
+    if not accepted_contracts:
+        return None
+    cur = callee
+    while cur.kind == "style" and len(cur.children) == 1:
+        cur = cur.children[0]
+    name: str | None = None
+    if cur.kind == "symbol" and cur.value:
+        name = cur.value
+    elif (
+        cur.kind == "subscript"
+        and len(cur.children) == 2
+        and cur.children[0].kind == "symbol"
+        and cur.children[0].value
+        and cur.children[1].kind in {"symbol", "number"}
+        and cur.children[1].value
+    ):
+        name = f"{cur.children[0].value}_{cur.children[1].value}"
+    if not name:
+        return None
+    review = accepted_contracts.get(name)
+    if review is None or review.reviewed_contract is None:
+        return None
+    if review.reviewed_contract.category in {"scalar", "index"}:
+        return review
+    return None
+
+
+def ast_to_lean4(
+    node: AstNode,
+    *,
+    accepted_contracts: Mapping[str, ContractReview] | None = None,
+) -> tuple[str, set[str]]:
     """Translate an ``AstNode`` deterministically to Lean 4 syntax + required Mathlib imports.
 
     Fails closed with ``LeanFormalizationError`` on unsupported constructs so no
@@ -355,6 +391,14 @@ def ast_to_lean4(node: AstNode) -> tuple[str, set[str]]:
             if fn == "abs" and len(args) == 1:
                 arg = render(args[0], 0)
                 return f"|{arg}|"
+            if (
+                len(args) == 1
+                and _resolve_implicit_mul_contract(cur.children[0], accepted_contracts) is not None
+            ):
+                lhs = render(cur.children[0], 20)
+                rhs = render(args[0], 20)
+                expr = f"{lhs} * {rhs}"
+                return f"({expr})" if parent_prec > 20 else expr
             raise LeanFormalizationError(
                 "LEAN_UNSUPPORTED_CONSTRUCT",
                 f"Function call '{fn}' cannot be translated without an audited Lean definition.",
@@ -431,7 +475,10 @@ def generate_lean4_export(
 
         rendered_steps: list[str] = []
         for parsed in parsed_chain:
-            expr_str, expr_imports = ast_to_lean4(parsed.root)
+            expr_str, expr_imports = ast_to_lean4(
+                parsed.root,
+                accepted_contracts=accepted_by_sym,
+            )
             imports.update(expr_imports)
             rendered_steps.append(expr_str)
 
@@ -512,6 +559,38 @@ def generate_lean4_export(
             error_code=code,
             error_message=str(exc),
         )
+
+
+_LEAN_OP_SPACE_RE = re.compile(r"\s*(↔|≤|≥|≠|<|>|=|\+|-|\*|/)\s*")
+
+
+def _canonicalize_lean_prop(expr: str) -> str:
+    """Canonicalize Lean propositions so ASCII/Unicode operators and spacing match cleanly."""
+    norm = _normalize_lean_expr(expr)
+    norm = (
+        norm.replace("<->", "↔")
+        .replace("!=", "≠")
+        .replace("<=", "≤")
+        .replace(">=", "≥")
+    )
+    norm = _LEAN_OP_SPACE_RE.sub(r" \1 ", norm)
+    return " ".join(norm.split())
+
+
+def _build_canonical_prop_map(entries: Mapping[str, str] | None) -> dict[str, str]:
+    """Index caller-supplied standing/ruling propositions under canonical Lean syntax."""
+    normalized: dict[str, str] = {}
+    for raw_key, cite in (entries or {}).items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            continue
+        key_clean = _normalize_lean_expr(raw_key)
+        # Accept both bare proposition ("0 < a + b + 1") and full binder ("h_stand : 0 < a + b + 1")
+        if ":" in key_clean:
+            left, right = key_clean.split(":", 1)
+            if left.strip() and all(tok.isidentifier() for tok in left.strip().split()):
+                normalized[_canonicalize_lean_prop(right)] = cite
+        normalized[_canonicalize_lean_prop(key_clean)] = cite
+    return normalized
 
 
 def _strip_lean_comments(code: str) -> str:
@@ -683,6 +762,7 @@ def audit_lean4_declaration(
 
     expected_carriers: dict[str, tuple[str, str]] = {}
     expected_premises: dict[str, str] = {}
+    expected_premise_labels: dict[str, str] = {}
     for sym in sorted(expected_symbols):
         review = accepted_by_sym.get(sym)
         if review is None:
@@ -691,14 +771,12 @@ def audit_lean4_declaration(
         carrier, _ = _carrier_for_review(review)
         expected_carriers[_lean_ident(sym)] = (carrier, f"review:{review.review_id}:{sym}")
         for _hname, prop, citation in _premises_for_review(review):
-            expected_premises[_normalize_lean_expr(prop)] = citation
+            canon = _canonicalize_lean_prop(prop)
+            expected_premises[canon] = citation
+            expected_premise_labels[canon] = _normalize_lean_expr(prop)
 
-    standing_norm = {
-        _normalize_lean_expr(prop): cite for prop, cite in (standing_assumptions or {}).items()
-    }
-    rulings_norm = {
-        _normalize_lean_expr(prop): cite for prop, cite in (author_rulings or {}).items()
-    }
+    standing_norm = _build_canonical_prop_map(standing_assumptions)
+    rulings_norm = _build_canonical_prop_map(author_rulings)
 
     # Five-bin binder classification.
     binder_table: list[BinderAuditRow] = []
@@ -707,6 +785,7 @@ def audit_lean4_declaration(
     carrier_mismatches: list[str] = []
 
     for b_name, b_type in parsed_binders:
+        b_canon = _canonicalize_lean_prop(b_type)
         if b_name in expected_carriers:
             expected_carrier, cite = expected_carriers[b_name]
             if b_type == expected_carrier and b_name not in seen_carriers:
@@ -717,16 +796,16 @@ def audit_lean4_declaration(
                 bin_name = "EXCESS"
                 citation = f"carrier_mismatch:expected_{expected_carrier}_got_{b_type}"
                 carrier_mismatches.append(f"{b_name}: expected {expected_carrier}, got {b_type}")
-        elif b_type in expected_premises and b_type not in seen_premises:
-            seen_premises.add(b_type)
+        elif b_canon in expected_premises and b_canon not in seen_premises:
+            seen_premises.add(b_canon)
             bin_name = "SOURCE"
-            citation = expected_premises[b_type]
-        elif b_type in standing_norm:
+            citation = expected_premises[b_canon]
+        elif b_canon in standing_norm:
             bin_name = "STANDING"
-            citation = standing_norm[b_type]
-        elif b_type in rulings_norm:
+            citation = standing_norm[b_canon]
+        elif b_canon in rulings_norm:
             bin_name = "RULED"
-            citation = rulings_norm[b_type]
+            citation = rulings_norm[b_canon]
         else:
             bin_name = "EXCESS"
             citation = "unjustified_extra_binder_or_premise"
@@ -740,13 +819,13 @@ def audit_lean4_declaration(
     for sym_ident, (carrier, _cite) in sorted(expected_carriers.items()):
         if sym_ident not in seen_carriers:
             missing_binders.append(f"({sym_ident} : {carrier})")
-    for prop in sorted(expected_premises):
-        if prop not in seen_premises:
-            missing_binders.append(f"({prop})")
+    for prop_canon in sorted(expected_premises):
+        if prop_canon not in seen_premises:
+            missing_binders.append(f"({expected_premise_labels[prop_canon]})")
 
     # Independent conclusion reconstruction.
-    lhs_lean, _ = ast_to_lean4(parsed_source.root)
-    rhs_lean, _ = ast_to_lean4(parsed_target.root)
+    lhs_lean, _ = ast_to_lean4(parsed_source.root, accepted_contracts=accepted_by_sym)
+    rhs_lean, _ = ast_to_lean4(parsed_target.root, accepted_contracts=accepted_by_sym)
     if parsed_source.root.kind == "equals" and parsed_target.root.kind == "equals":
         expected_conclusion = _normalize_lean_expr(f"({lhs_lean}) ↔ ({rhs_lean})")
     else:

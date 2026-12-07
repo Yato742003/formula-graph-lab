@@ -450,3 +450,673 @@ def test_load_allowlisted_env_file_filters_secrets_and_respects_explicit_env(tmp
     assert "SERVICE_TOKEN" not in os.environ
     assert "OPENAI_API_KEY" not in os.environ
     assert "FGL_RESEARCH_QUEUE_SECRET" not in os.environ
+
+
+def test_mcp_server_cli_help_lists_oauth_and_allowed_host_flags():
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.mcp_server", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0
+    for flag in (
+        "--allowed-host",
+        "--allowed-origin",
+        "--oauth",
+        "--issuer-url",
+        "--oauth-state-file",
+        "--allow-unauthenticated-http",
+    ):
+        assert flag in proc.stdout
+
+
+def test_mcp_server_fails_closed_on_insecure_network_or_oauth_config():
+    owner = "owner-secret-value-at-least-32-bytes-long!"
+    signing = "signing-secret-value-at-least-32-bytes-long!"
+
+    # Non-loopback host without OAuth or explicit opt-in must fail closed.
+    with pytest.raises(ValueError, match="requires OAuth 2.1"):
+        create_mcp_server(host="0.0.0.0")
+
+    # Missing/short/identical secrets must fail closed.
+    with pytest.raises(ValueError, match="FGL_MCP_OAUTH_ISSUER_URL"):
+        create_mcp_server(
+            oauth_enabled=True,
+            oauth_owner_secret=owner,
+            oauth_signing_secret=signing,
+        )
+    with pytest.raises(ValueError, match="at least 32"):
+        create_mcp_server(
+            oauth_enabled=True,
+            oauth_issuer_url="https://mcp.example.com",
+            oauth_owner_secret="too-short",
+            oauth_signing_secret=signing,
+        )
+    with pytest.raises(ValueError, match="must differ"):
+        create_mcp_server(
+            oauth_enabled=True,
+            oauth_issuer_url="https://mcp.example.com",
+            oauth_owner_secret=owner,
+            oauth_signing_secret=owner,
+        )
+    with pytest.raises(ValueError, match="must use https://"):
+        create_mcp_server(
+            oauth_enabled=True,
+            oauth_issuer_url="http://mcp.example.com",
+            oauth_owner_secret=owner,
+            oauth_signing_secret=signing,
+        )
+    with pytest.raises(ValueError, match="Wildcard host"):
+        create_mcp_server(allowed_hosts=["*"])
+    with pytest.raises(ValueError, match="Unsupported wildcard"):
+        create_mcp_server(allowed_hosts=["*.example.com"])
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_allowed_host_enforces_dns_rebinding_protection():
+    import httpx
+
+    server = create_mcp_server(
+        host="0.0.0.0",
+        allowed_hosts=["mcp.example.com"],
+        allow_unauthenticated_http=True,
+    )
+    app = server.streamable_http_app()
+    init_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "test-client", "version": "1.0"},
+        },
+    }
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+    }
+    async with (
+        server.session_manager.run(),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://mcp.example.com",
+        ) as client,
+    ):
+        health = await client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["oauth_enabled"] is False
+
+        rejected = await client.post(
+            "/mcp",
+            json=init_body,
+            headers={**headers, "host": "evil.example.com"},
+        )
+        assert rejected.status_code == 421
+
+        accepted = await client.post(
+            "/mcp",
+            json=init_body,
+            headers={**headers, "host": "mcp.example.com"},
+        )
+        assert accepted.status_code == 200
+        payload = accepted.json()
+        assert payload["result"]["serverInfo"]["name"] == "formula_graph_mcp"
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_oauth21_pkce_dcr_consent_refresh_and_revoke_e2e():
+    import base64
+    import hashlib
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    import httpx
+
+    issuer = "https://mcp.example.com"
+    owner_secret = "owner-secret-value-at-least-32-bytes-long!"
+    signing_secret = "signing-secret-value-at-least-32-bytes-long!"
+    redirect_uri = "https://oauth-redirect.googleusercontent.com/r/gemini"
+
+    server = create_mcp_server(
+        host="0.0.0.0",
+        oauth_enabled=True,
+        oauth_issuer_url=issuer,
+        oauth_owner_secret=owner_secret,
+        oauth_signing_secret=signing_secret,
+    )
+    app = server.streamable_http_app()
+    mcp_headers = {
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "host": "mcp.example.com",
+    }
+
+    async with (
+        server.session_manager.run(),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=issuer,
+            follow_redirects=False,
+        ) as client,
+    ):
+        # 1. Health & unauthenticated 401 with RFC 9728 WWW-Authenticate metadata
+        health = await client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["oauth_enabled"] is True
+
+        unauth = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            headers=mcp_headers,
+        )
+        assert unauth.status_code == 401
+        assert "resource_metadata=" in unauth.headers.get("www-authenticate", "")
+
+        # 2. Discovery metadata endpoints
+        prm = await client.get("/.well-known/oauth-protected-resource/mcp")
+        assert prm.status_code == 200
+        assert prm.json()["resource"] == f"{issuer}/mcp"
+        asm = await client.get("/.well-known/oauth-authorization-server")
+        assert asm.status_code == 200
+        assert asm.json()["issuer"].rstrip("/") == issuer
+        assert asm.json()["registration_endpoint"] == f"{issuer}/register"
+
+        # 3. DCR rejects insecure non-loopback http redirect URI, accepts HTTPS Gemini URI
+        bad_reg = await client.post(
+            "/register",
+            json={
+                "client_name": "Evil Client",
+                "redirect_uris": ["http://evil.example.com/callback"],
+            },
+        )
+        assert bad_reg.status_code == 400
+
+        reg = await client.post(
+            "/register",
+            json={
+                "client_name": "Gemini Web",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert reg.status_code == 201
+        reg_data = reg.json()
+        client_id = reg_data["client_id"]
+        client_secret = reg_data["client_secret"]
+
+        # 4. Authorization request with PKCE S256 -> redirects to /oauth/consent
+        verifier = "pkce-verifier-with-sufficient-entropy-for-rfc-7636-check-12345"
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        auth_resp = await client.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "state-xyz",
+                "scope": "mcp:tools",
+                "resource": f"{issuer}/mcp",
+            },
+        )
+        assert auth_resp.status_code == 302
+        consent_loc = auth_resp.headers["location"]
+        assert consent_loc.startswith(f"{issuer}/oauth/consent?tx=")
+        tx_id = parse_qs(urlparse(consent_loc).query)["tx"][0]
+
+        # 5. Consent screen renders with strict CSP/no-store + CSRF protection
+        consent_get = await client.get(f"/oauth/consent?tx={tx_id}")
+        assert consent_get.status_code == 200
+        csp = consent_get.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in csp
+        assert "script-src 'none'" in csp
+        assert "form-action 'self' https:" in csp
+        assert consent_get.headers["cache-control"] == "no-store"
+        csrf_match = re.search(r"name='csrf_token' value='([^']+)'", consent_get.text)
+        assert csrf_match is not None
+        csrf_token = csrf_match.group(1)
+
+        # Wrong CSRF -> 403
+        bad_csrf = await client.post(
+            "/oauth/consent",
+            data={
+                "tx": tx_id,
+                "csrf_token": "wrong-csrf",
+                "owner_secret": owner_secret,
+                "decision": "approve",
+            },
+        )
+        assert bad_csrf.status_code == 403
+
+        # Wrong owner secret -> 401
+        bad_secret = await client.post(
+            "/oauth/consent",
+            data={
+                "tx": tx_id,
+                "csrf_token": csrf_token,
+                "owner_secret": "wrong-owner-secret",
+                "decision": "approve",
+            },
+        )
+        assert bad_secret.status_code == 401
+
+        # Valid owner secret -> 303 redirect back to Gemini redirect_uri with code + state
+        approved = await client.post(
+            "/oauth/consent",
+            data={
+                "tx": tx_id,
+                "csrf_token": csrf_token,
+                "owner_secret": owner_secret,
+                "decision": "approve",
+            },
+        )
+        assert approved.status_code == 303
+        cb = urlparse(approved.headers["location"])
+        assert f"{cb.scheme}://{cb.netloc}{cb.path}" == redirect_uri
+        cb_qs = parse_qs(cb.query)
+        assert cb_qs["state"] == ["state-xyz"]
+        auth_code = cb_qs["code"][0]
+
+        # 6. Exchange authorization code + PKCE verifier for token pair
+        tok_resp = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code_verifier": verifier,
+                "resource": f"{issuer}/mcp",
+            },
+        )
+        assert tok_resp.status_code == 200
+        tokens = tok_resp.json()
+        access_token = tokens["access_token"]
+        refresh_token = tokens["refresh_token"]
+        assert access_token.startswith("fgl_at1.")
+        assert refresh_token.startswith("fgl_rt1.")
+
+        # 7. Call /mcp with valid Bearer token
+        tools_resp = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            headers={**mcp_headers, "authorization": f"Bearer {access_token}"},
+        )
+        assert tools_resp.status_code == 200
+        tool_names = {t["name"] for t in tools_resp.json()["result"]["tools"]}
+        assert tool_names == EXPECTED_TOOL_NAMES
+
+        # 8. Refresh rotation invalidates old refresh token
+        refreshed = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert refreshed.status_code == 200
+        new_access_token = refreshed.json()["access_token"]
+        assert new_access_token != access_token
+
+        replayed_refresh = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert replayed_refresh.status_code == 400
+
+        # 9. Revoking access token immediately blocks /mcp
+        revoked = await client.post(
+            "/revoke",
+            data={
+                "token": new_access_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert revoked.status_code == 200
+
+        blocked = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+            headers={**mcp_headers, "authorization": f"Bearer {new_access_token}"},
+        )
+        assert blocked.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_oauth21_clients_refresh_and_revocations_survive_server_restart(tmp_path):
+    import base64
+    import hashlib
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    import httpx
+
+    issuer = "https://mcp.example.com"
+    owner_secret = "owner-secret-value-at-least-32-bytes-long!"
+    signing_secret = "signing-secret-value-at-least-32-bytes-long!"
+    redirect_uri = "https://oauth-redirect.googleusercontent.com/r/gemini"
+    state_file = tmp_path / "fgl-mcp-oauth-state.json"
+    mcp_headers = {
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "host": "mcp.example.com",
+    }
+
+    def _make_server():
+        return create_mcp_server(
+            host="0.0.0.0",
+            oauth_enabled=True,
+            oauth_issuer_url=issuer,
+            oauth_owner_secret=owner_secret,
+            oauth_signing_secret=signing_secret,
+            oauth_state_file=state_file,
+        )
+
+    # Instance 1: DCR + authorize + consent + issue tokens
+    server1 = _make_server()
+    app1 = server1.streamable_http_app()
+    async with (
+        server1.session_manager.run(),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app1),
+            base_url=issuer,
+            follow_redirects=False,
+        ) as client1,
+    ):
+        reg = await client1.post(
+            "/register",
+            json={
+                "client_name": "Gemini Web",
+                "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+        assert reg.status_code == 201
+        client_id = reg.json()["client_id"]
+        client_secret = reg.json()["client_secret"]
+        assert state_file.exists()
+
+        verifier = "pkce-verifier-surviving-server-restart-rfc7636-0123456789"
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        auth = await client1.get(
+            "/authorize",
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "s1",
+                "scope": "mcp:tools",
+                "resource": f"{issuer}/mcp",
+            },
+        )
+        tx_id = parse_qs(urlparse(auth.headers["location"]).query)["tx"][0]
+        consent = await client1.get(f"/oauth/consent?tx={tx_id}")
+        csrf = re.search(r"name='csrf_token' value='([^']+)'", consent.text).group(1)  # type: ignore[union-attr]
+        approved = await client1.post(
+            "/oauth/consent",
+            data={
+                "tx": tx_id,
+                "csrf_token": csrf,
+                "owner_secret": owner_secret,
+                "decision": "approve",
+            },
+        )
+        code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
+        tok = await client1.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": redirect_uri,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code_verifier": verifier,
+                "resource": f"{issuer}/mcp",
+            },
+        )
+        assert tok.status_code == 200
+        access_token = tok.json()["access_token"]
+        refresh_token = tok.json()["refresh_token"]
+
+    # Instance 2 (simulated process restart): existing access_token + refresh_token both work!
+    server2 = _make_server()
+    app2 = server2.streamable_http_app()
+    async with (
+        server2.session_manager.run(),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app2),
+            base_url=issuer,
+            follow_redirects=False,
+        ) as client2,
+    ):
+        mcp_ok = await client2.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            headers={**mcp_headers, "authorization": f"Bearer {access_token}"},
+        )
+        assert mcp_ok.status_code == 200
+
+        refreshed = await client2.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert refreshed.status_code == 200
+        rotated_access = refreshed.json()["access_token"]
+        assert rotated_access != access_token
+
+    # Instance 3 (second restart): rotated-out refresh_token stays revoked!
+    server3 = _make_server()
+    app3 = server3.streamable_http_app()
+    async with (
+        server3.session_manager.run(),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app3),
+            base_url=issuer,
+            follow_redirects=False,
+        ) as client3,
+    ):
+        replayed = await client3.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+                "client_secret": client_secret,
+            },
+        )
+        assert replayed.status_code == 400
+
+    # Corrupt state file fails closed at startup.
+    state_file.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ValueError, match="Corrupt OAuth state file"):
+        _make_server()
+
+
+@pytest.mark.asyncio
+async def test_mcp_lean_export_handles_scalar_implicit_mul_and_audit_list_schema():
+    server = create_mcp_server()
+    export_res = await _call_json(
+        server,
+        "fgl_export_lean4_draft",
+        {
+            "source_latex": r"\frac{4 c^2}{L (1 + c)}",
+            "target_latex": r"\frac{4}{L} \cdot (c - 1 + \frac{1}{1 + c})",
+            "contracts": [
+                {"name": "c", "category": "scalar", "domain": "positive", "constraints": ["c > 0"]},
+                {"name": "L", "category": "scalar", "domain": "positive", "constraints": ["L > 0"]},
+            ],
+        },
+    )
+    assert export_res["status"] == "audited_draft", export_res
+    assert "L * (1 + c)" in str(export_res["lean_code"])
+    assert export_res["audit"]["declaration_fidelity"] == "PASS"  # type: ignore[index]
+
+    audit_res = await _call_json(
+        server,
+        "fgl_audit_lean4_statement",
+        {
+            "lean_code": (
+                "theorem mcp_5bin (a : ℝ) (h_a_pos : 0 < a) (b : ℝ) "
+                "(h_stand : 0 < a + b + 1) (h_rule : a ≠ 0) : "
+                "(a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2 := by ring"
+            ),
+            "source_latex": "(a + b)^2",
+            "target_latex": "a^2 + 2 a b + b^2",
+            "contracts": [
+                {"name": "a", "category": "scalar", "domain": "positive", "constraints": ["a > 0"]},
+                {"name": "b", "category": "scalar", "domain": "real"},
+            ],
+            "standing_assumptions": [{"prop": "0 < a + b + 1", "citation": "Sec 2"}],
+            "author_rulings": [{"prop": "a != 0", "citation": "Author ruling"}],
+        },
+    )
+    assert audit_res["declaration_fidelity"] == "PASS", audit_res
+    assert audit_res["bin_counts"] == {
+        "SOURCE": 1,
+        "STANDING": 1,
+        "TYPING": 2,
+        "RULED": 1,
+        "EXCESS": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_verify_derivation_batches_multistep_chain_and_returns_counterexamples(monkeypatch):
+    # 1. Verify multi-step chain invokes run_sandbox ONLY ONCE with batched steps (PERF-01).
+    fake_image = "sha256:" + ("b" * 64)
+    monkeypatch.setenv("FGL_SANDBOX_IMAGE", fake_image)
+    calls: list[dict[str, object]] = []
+
+    def fake_batch_sandbox(payload, *, timeout_ms, image):
+        calls.append({"payload": payload, "timeout_ms": timeout_ms, "image": image})
+        steps = payload["steps"]
+        return {
+            "results": [
+                {"outcome": "supported", "witness": {"method": "sympy_simplify", "difference": "0"}}
+                for _ in steps
+            ]
+        }
+
+    monkeypatch.setattr("app.mcp_server.run_sandbox", fake_batch_sandbox)
+    sandbox_server = create_mcp_server(allow_local_subprocess=False)
+    chain_res = await _call_json(
+        sandbox_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": "(x + y)^2",
+            "steps": [
+                "(x + y)(x + y)",
+                "x^2 + x y + y x + y^2",
+                "x^2 + 2 x y + y^2",
+            ],
+            "contracts": [
+                {"name": "x", "category": "scalar", "domain": "real"},
+                {"name": "y", "category": "scalar", "domain": "real"},
+            ],
+        },
+    )
+    assert chain_res["outcome"] == "supported"
+    assert len(calls) == 1
+    assert len(calls[0]["payload"]["steps"]) == 3  # type: ignore[index]
+
+    # 2. Verify live local subprocess surfaces numeric and matrix counterexamples (UX-01).
+    monkeypatch.delenv("FGL_SANDBOX_IMAGE", raising=False)
+    local_server = create_mcp_server(allow_local_subprocess=True)
+
+    scalar_bad = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": "(a + b)^2",
+            "target_latex": "a^2 + b^2",
+            "contracts": [
+                {"name": "a", "category": "scalar", "domain": "positive", "constraints": ["a > 0"]},
+                {"name": "b", "category": "scalar", "domain": "positive", "constraints": ["b > 0"]},
+            ],
+        },
+    )
+    assert scalar_bad["outcome"] == "refuted"
+    ce_scalar = scalar_bad["steps"][0]["counterexample"]  # type: ignore[index]
+    assert ce_scalar["method"] == "numeric_substitution"
+    assert int(ce_scalar["assignments"]["a"]) > 0
+    assert int(ce_scalar["assignments"]["b"]) > 0
+
+    mat_bad = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": "A B",
+            "target_latex": "B A",
+            "contracts": [
+                {"name": "A", "category": "matrix", "shape": [3, 3], "domain": "real"},
+                {"name": "B", "category": "matrix", "shape": [3, 3], "domain": "real"},
+            ],
+        },
+    )
+    assert mat_bad["outcome"] == "refuted"
+    ce_mat = mat_bad["steps"][0]["counterexample"]  # type: ignore[index]
+    assert ce_mat["method"] == "matrix_counterexample"
+
+    # 1x1 matrix or unparseable constraint must NEVER fabricate a counterexample.
+    mat_1x1 = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": "A B",
+            "target_latex": "B A",
+            "contracts": [
+                {"name": "A", "category": "matrix", "shape": [1, 1], "domain": "real"},
+                {"name": "B", "category": "matrix", "shape": [1, 1], "domain": "real"},
+            ],
+        },
+    )
+    assert mat_1x1["outcome"] == "unknown"
+
+    unparseable_constraint = await _call_json(
+        local_server,
+        "fgl_verify_derivation",
+        {
+            "source_latex": "(a + b)^2",
+            "target_latex": "a^2 + b^2",
+            "contracts": [
+                {
+                    "name": "a",
+                    "category": "scalar",
+                    "domain": "positive",
+                    "constraints": ["a is prime and unparseable"],
+                },
+                {"name": "b", "category": "scalar", "domain": "positive"},
+            ],
+        },
+    )
+    assert unparseable_constraint["outcome"] == "unknown"

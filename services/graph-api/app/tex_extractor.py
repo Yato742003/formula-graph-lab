@@ -304,6 +304,22 @@ def _needs_space_separator(expanded: str, next_char: str) -> bool:
     return bool(_TRAILING_CMD_RE.search(expanded))
 
 
+def _trailing_output_tail(chunks: list[str], max_chars: int = 48) -> str:
+    if not chunks:
+        return ""
+    parts: list[str] = []
+    remaining = max_chars
+    for chunk in reversed(chunks):
+        if not chunk:
+            continue
+        if len(chunk) >= remaining:
+            parts.append(chunk[-remaining:])
+            break
+        parts.append(chunk)
+        remaining -= len(chunk)
+    return "".join(reversed(parts))
+
+
 def expand_tex_macros(
     latex: str,
     macros: dict[str, LatexMacro],
@@ -425,6 +441,8 @@ def expand_tex_macros(
                 return "".join(out)
 
             expanded = expand_segment(substituted, depth + 1, active | {cmd}, rem_budget)
+            if expanded and _needs_space_separator(_trailing_output_tail(out), expanded[0]):
+                expanded = " " + expanded
             next_char = segment[cur] if cur < n else ""
             if _needs_space_separator(expanded, next_char):
                 expanded = expanded + " "

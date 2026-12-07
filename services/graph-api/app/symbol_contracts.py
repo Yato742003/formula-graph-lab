@@ -723,7 +723,7 @@ def infer_expression_shape(
     contract_map = {c.name: c for c in contracts}
     errors: list[ShapeError] = []
     shape = _infer_node_shape(formula.root, contract_map, errors, path="root")
-    return shape, errors
+    return (None if errors else shape), errors
 
 
 _SHAPE_PRESERVING_FUNCTIONS = frozenset(
@@ -992,7 +992,9 @@ def _contract_shapes(
                 symbols=_child_symbol_names(left_node, right_node),
             )
         )
-        return None
+        # Propagate outer contracted shape so outer operations (e.g. `A B + c`) still report
+        # incompatible broadcasting/addition errors instead of stopping at the first inner error.
+        return (*left[:-1], *right[1:])
     return (*left[:-1], *right[1:])
 
 

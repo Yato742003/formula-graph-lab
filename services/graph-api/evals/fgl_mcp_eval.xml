@@ -24,8 +24,8 @@
     <answer>discharged</answer>
   </qa_pair>
   <qa_pair>
-    <question>Run fgl_verify_derivation in local_bounded_subprocess mode on source_latex=`A B` and target_latex=`B A` with contracts `A: matrix shape [2, 2]` and `B: matrix shape [2, 2]`. Because matrices are non-commutative, what is the conservative `outcome` value returned (never `supported`)?</question>
-    <answer>unknown</answer>
+    <question>Run fgl_verify_derivation in local_bounded_subprocess mode on source_latex=`A B` and target_latex=`B A` with contracts `A: matrix shape [2, 2]` and `B: matrix shape [2, 2]`. Because matrices are non-commutative and counterexample probing finds a 2x2 witness, what is the `outcome` value returned (never `supported`)?</question>
+    <answer>refuted</answer>
   </qa_pair>
   <qa_pair>
     <question>Run fgl_verify_derivation in local_bounded_subprocess mode on source_latex=`(x + 1)^2` with steps=`["x^2 + 2 x + 1", "x^2 + 3 x + 1"]` and contract `x: scalar domain=real`. What is the 0-based `failed_step_index` returned?</question>

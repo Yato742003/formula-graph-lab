@@ -148,3 +148,23 @@ def test_macro_command_separator_prevents_token_merging():
     parsed = parse_formula(paper.equations[0].latex)
     assert "alpha" in parsed.free_variables
     assert "x" in parsed.free_variables
+
+
+def test_macro_leading_boundary_after_control_word_never_merges_tokens():
+    source = r"""\newcommand{\one}{I}
+\newcommand{\sC}{\mathsf{C}}
+\newcommand{\foo}{\otimes}
+\newcommand{\bar}{I}
+\newcommand{\fn}{\sin}
+\newcommand{\argx}{x}
+\begin{equation}
+\otimes\one_\sC + \sin\alpha + \foo\bar + \fn\argx
+\end{equation}"""
+    paper = extract_tex(source)
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    assert paper.source_sha256 == digest
+    assert r"\otimes\one_\sC" in paper.equations[0].source_fragments[0]
+    assert (
+        paper.equations[0].latex
+        == r"\otimes I_\mathsf{C} + \sin\alpha + \otimes I + \sin x"
+    )

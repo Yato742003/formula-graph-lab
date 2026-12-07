@@ -155,6 +155,8 @@ def run_symbolic_check(
     worker_runner: Callable | None = None,
     contract_reviews: Iterable[ContractReview] = (),
     contract_review_scope: str | None = None,
+    sample_counterexamples: bool = False,
+    symbol_constraints: dict[str, list[str]] | None = None,
 ) -> CheckResult:
     """Run one symbolic comparison with conservative preflight gates."""
     started = time.monotonic()
@@ -280,6 +282,10 @@ def run_symbolic_check(
     }
     if symbol_assumptions:
         worker_payload["symbol_assumptions"] = symbol_assumptions
+    if sample_counterexamples and symbol_assumptions:
+        worker_payload["sample_counterexamples"] = True
+        if symbol_constraints:
+            worker_payload["symbol_constraints"] = symbol_constraints
     worker = (worker_runner or _run_worker_payload)(
         worker_payload,
         timeout_ms=timeout_ms,
@@ -484,6 +490,9 @@ def _run_worker_payload(
         "TMP": os.environ.get("TMP", ""),
         "PYTHONNOUSERSITE": "1",
         "PYTHONUNBUFFERED": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
         "HTTP_PROXY": "http://127.0.0.1:0",
         "HTTPS_PROXY": "http://127.0.0.1:0",
         "NO_PROXY": "",
