@@ -70,7 +70,8 @@ RUN set -eu; \
     cp -a /opt/lean/toolchain/lib/lean /opt/lean/toolchain-slim/lib/lean; \
     find /opt/lean/toolchain/lib -maxdepth 1 \( -name '*.so' -o -name '*.so.*' \) -exec cp -a {} /opt/lean/toolchain-slim/lib/ \;; \
     find /opt/lean/toolchain-slim/lib/lean -name '*.a' -delete; \
-    rm -rf /opt/lean/toolchain && mv /opt/lean/toolchain-slim /opt/lean/toolchain
+    rm -rf /opt/lean/toolchain && mv /opt/lean/toolchain-slim /opt/lean/toolchain; \
+    chmod -R a+rX,go-w /opt/lean/lib /opt/lean/toolchain
 
 FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
 # Refresh OpenSSL inherited from the pinned base; apk add alone retains vulnerable base packages.
