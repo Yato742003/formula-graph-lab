@@ -6,7 +6,7 @@ ARG MATHLIB_COMMIT=fc4f59e577feb1a4956671bc04ac18aaaf8cd842
 
 RUN apk add --no-cache \
     openssl-4.0-libcrypto=4.0.4-r0 openssl-4.0-libssl=4.0.4-r0 \
-    ca-certificates coreutils curl git gmp libgcc libstdc++ tar gzip zstd
+    ca-certificates coreutils curl git gmp libgcc libstdc++ gnutar gzip zstd findutils
 
 RUN set -eu; \
     case "${TARGETARCH}" in \
