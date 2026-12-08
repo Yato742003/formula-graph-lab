@@ -22,7 +22,7 @@ jobs:
       - run: npm test && npm run lint && npx tsc --noEmit --incremental false && npm run build
       - run: cargo test --manifest-path crates/formula-layout-wasm/Cargo.toml
       - run: cargo test --manifest-path services/graph-api/crates/fgl-egraph-rs/Cargo.toml --locked
-      - run: uv sync --project services/graph-api --frozen --extra dev
+      - run: uv sync --project services/graph-api --frozen --extra dev --extra z3
       - run: >-
           uv tool run maturin==1.16.0 build --release --locked
           --manifest-path services/graph-api/crates/fgl-egraph-rs/fgl-egraph-py/Cargo.toml
@@ -33,7 +33,7 @@ jobs:
           services/graph-api/crates/fgl-egraph-rs/target/wheels/*.whl
       - run: uv run --no-sync --project services/graph-api ruff check services/graph-api/app services/graph-api/tests
       - run: uv run --no-sync --project services/graph-api pytest -c services/graph-api/pyproject.toml services/graph-api/tests
-      - run: uv export --project services/graph-api --frozen --no-dev --no-emit-project -o /tmp/fgl-runtime.txt > /dev/null
+      - run: uv export --project services/graph-api --frozen --no-dev --no-emit-project --extra z3 -o /tmp/fgl-runtime.txt > /dev/null
       - run: uv tool run pip-audit==2.10.1 -r /tmp/fgl-runtime.txt --require-hashes --format json -o python-audit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

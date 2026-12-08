@@ -782,6 +782,62 @@ def _analytic_upper_bound_sign(
     )
 
 
+def _z3_expr_degree(expr) -> int | None:  # noqa: ANN001
+    import sympy
+
+    if isinstance(expr, (sympy.Integer, sympy.Rational)):
+        return 0
+    if isinstance(expr, sympy.Float):
+        return 0 if _sympy_expr_to_fraction(expr) is not None else None
+    if isinstance(expr, sympy.Symbol):
+        return 1
+    if isinstance(expr, sympy.Add):
+        degs = [_z3_expr_degree(a) for a in expr.args]
+        return max(degs) if all(d is not None for d in degs) else None  # type: ignore[type-var]
+    if isinstance(expr, sympy.Mul):
+        degs = [_z3_expr_degree(a) for a in expr.args]
+        return sum(degs) if all(d is not None for d in degs) else None  # type: ignore[arg-type]
+    if isinstance(expr, sympy.Pow) and isinstance(expr.exp, sympy.Integer):
+        exp_i = int(expr.exp)
+        if abs(exp_i) > 8:
+            return None
+        base_deg = _z3_expr_degree(expr.base)
+        return None if base_deg is None else base_deg * abs(exp_i)
+    return None
+
+
+def _is_linear_int_poly(expr) -> bool:  # noqa: ANN001
+    import sympy
+
+    if isinstance(expr, (sympy.Integer, sympy.Symbol)):
+        return True
+    if isinstance(expr, sympy.Add):
+        return all(_is_linear_int_poly(a) for a in expr.args)
+    if isinstance(expr, sympy.Mul):
+        return (
+            all(_is_linear_int_poly(a) for a in expr.args)
+            and sum(1 for a in expr.args if getattr(a, "free_symbols", None)) <= 1
+        )
+    if isinstance(expr, sympy.Pow):
+        return (
+            isinstance(expr.exp, sympy.Integer)
+            and int(expr.exp) == 1
+            and _is_linear_int_poly(expr.base)
+        )
+    return False
+
+
+def _has_neg_or_zero_pow(expr) -> bool:  # noqa: ANN001
+    import sympy
+
+    return any(
+        isinstance(node, sympy.Pow)
+        and isinstance(node.exp, sympy.Integer)
+        and int(node.exp) <= 0
+        for node in sympy.preorder_traversal(expr)
+    )
+
+
 def _try_z3_prove(
     lhs,  # noqa: ANN001
     rhs,  # noqa: ANN001
@@ -790,75 +846,191 @@ def _try_z3_prove(
     bounds: Mapping[str, _ScalarBound],
     relations: list[_RelationConstraint],
     eval_assumptions: Mapping[str, dict[str, object]],
+    deadline: float | None = None,
 ) -> bool | None:
+    now = time.monotonic()
+    effective_deadline = (now + 2.0) if deadline is None else deadline
+    if now >= effective_deadline or any(b.is_empty() for b in bounds.values()):
+        return None
+    z3_deadline = min(effective_deadline, now + 2.0)
+
     try:
         import z3  # type: ignore[import-not-found]
     except ImportError:
         return None
     import sympy
 
-    def to_z3(expr, env):  # noqa: ANN001, ANN202
-        if isinstance(expr, sympy.Integer):
-            return z3.IntVal(int(expr)) if expr.is_integer else z3.RealVal(int(expr))
-        if isinstance(expr, sympy.Rational):
-            return z3.Q(int(expr.p), int(expr.q))
-        if isinstance(expr, sympy.Symbol):
-            return env[expr.name]
-        if isinstance(expr, sympy.Add):
-            acc = to_z3(expr.args[0], env)
-            for a in expr.args[1:]:
-                acc = acc + to_z3(a, env)
-            return acc
-        if isinstance(expr, sympy.Mul):
-            acc = to_z3(expr.args[0], env)
-            for a in expr.args[1:]:
-                acc = acc * to_z3(a, env)
-            return acc
-        if (
-            isinstance(expr, sympy.Pow)
-            and isinstance(expr.exp, sympy.Integer)
-            and 0 <= int(expr.exp) <= 8
-        ):
-            base, res = to_z3(expr.base, env), z3.RealVal(1)
-            for _ in range(int(expr.exp)):
-                res = res * base
-            return res
-        raise ValueError("unsupported z3 expr")
-
     all_syms = sorted(
         {s.name for s in (lhs.free_symbols | rhs.free_symbols)}
         | {s.name for rel in relations for s in (rel.lhs.free_symbols | rel.rhs.free_symbols)}
     )
-    if len(all_syms) > 8:
+    if len(all_syms) > 8 or any(
+        eval_assumptions.get(n, {}).get("domain") == "complex" for n in all_syms
+    ):
         return None
+
+    all_exprs = [lhs, rhs, *(rel.lhs for rel in relations), *(rel.rhs for rel in relations)]
+    for expr in all_exprs:
+        deg = _z3_expr_degree(expr)
+        if deg is None or deg > 8:
+            return None
+
+    def _bound_is_int(b: _ScalarBound | None) -> bool:
+        if b is None:
+            return True
+        if b.lower is not None and b.lower.denominator != 1:
+            return False
+        if b.upper is not None and b.upper.denominator != 1:
+            return False
+        return all(ex.denominator == 1 for ex in b.excluded)
+
+    # Pure QF_LIA when all vars/bounds are integers and expressions are linear integer polys;
+    # otherwise pure QF_NRA (Real/Q) to avoid QF_NIRA sort mixing (sound: ∀x∈ℝ P => ∀x∈ℤ P).
+    use_int = (
+        all(eval_assumptions.get(n, {}).get("domain") == "integer" for n in all_syms)
+        and all(_bound_is_int(bounds.get(n)) for n in all_syms)
+        and all(_is_linear_int_poly(expr) for expr in all_exprs)
+    )
+
     solver = z3.Solver()
-    solver.set("timeout", 500)
-    env = {
-        n: z3.Int(n) if eval_assumptions.get(n, {}).get("domain") == "integer" else z3.Real(n)
-        for n in all_syms
-    }
+    solver.set("threads", 1)
+
+    def _check_with_budget() -> object:
+        cur = time.monotonic()
+        if cur >= z3_deadline:
+            raise TimeoutError("z3 deadline exceeded")
+        rem_total_ms = int((z3_deadline - cur) * 1000)
+        if rem_total_ms <= 0:
+            raise TimeoutError("z3 deadline exceeded")
+        per_check_ms = min(rem_total_ms, max(200, int((effective_deadline - cur) * 500)))
+        solver.set("timeout", per_check_ms)
+        return solver.check()
+
+    def to_z3(expr):  # noqa: ANN001, ANN202
+        if isinstance(expr, sympy.Integer):
+            return z3.IntVal(int(expr)) if use_int else z3.RealVal(int(expr))
+        if isinstance(expr, sympy.Rational):
+            if use_int:
+                raise ValueError("rational in integer mode")
+            return z3.Q(int(expr.p), int(expr.q))
+        if isinstance(expr, sympy.Float):
+            if use_int:
+                raise ValueError("float in integer mode")
+            frac = _sympy_expr_to_fraction(expr)
+            if frac is None:
+                raise ValueError("unbounded float in z3")
+            return z3.Q(frac.numerator, frac.denominator)
+        if isinstance(expr, sympy.Symbol):
+            return env[expr.name]
+        if isinstance(expr, sympy.Add):
+            acc = to_z3(expr.args[0])
+            for a in expr.args[1:]:
+                acc = acc + to_z3(a)
+            return acc
+        if isinstance(expr, sympy.Mul):
+            acc = to_z3(expr.args[0])
+            for a in expr.args[1:]:
+                acc = acc * to_z3(a)
+            return acc
+        if isinstance(expr, sympy.Pow) and isinstance(expr.exp, sympy.Integer):
+            exp_i = int(expr.exp)
+            if abs(exp_i) > 8:
+                raise ValueError("exponent degree limit exceeded")
+            if use_int and exp_i != 1:
+                raise ValueError("non-linear power in integer mode")
+            base_z = to_z3(expr.base)
+            if exp_i <= 0:
+                if use_int:
+                    raise ValueError("division unsupported in integer mode")
+                # Never let Z3's total div0 silently prove a zero-denominator hole.
+                solver.push()
+                try:
+                    solver.add(base_z == z3.RealVal(0))
+                    den_res = _check_with_budget()
+                finally:
+                    solver.pop()
+                if den_res != z3.unsat:
+                    raise ValueError("denominator not proved nonzero")
+                if exp_i == 0:
+                    return z3.RealVal(1)
+            res = base_z
+            for _ in range(abs(exp_i) - 1):
+                res = res * base_z
+            return res if exp_i > 0 else (z3.RealVal(1) / res)
+        raise ValueError("unsupported z3 expr")
+
+    env = {n: z3.Int(n) if use_int else z3.Real(n) for n in all_syms}
+    zero_val = z3.IntVal(0) if use_int else z3.RealVal(0)
     for name in all_syms:
         b = bounds.get(name)
-        if b is None:
-            continue
-        if b.lower is not None:
-            lo_z = z3.Q(b.lower.numerator, b.lower.denominator)
-            solver.add(env[name] > lo_z if b.lower_strict else env[name] >= lo_z)
-        if b.upper is not None:
-            hi_z = z3.Q(b.upper.numerator, b.upper.denominator)
-            solver.add(env[name] < hi_z if b.upper_strict else env[name] <= hi_z)
-        for ex in b.excluded:
-            solver.add(env[name] != z3.Q(ex.numerator, ex.denominator))
+        if b is not None:
+            if b.lower is not None:
+                lo_z = (
+                    z3.IntVal(b.lower.numerator)
+                    if use_int
+                    else z3.Q(b.lower.numerator, b.lower.denominator)
+                )
+                solver.add(env[name] > lo_z if b.lower_strict else env[name] >= lo_z)
+            if b.upper is not None:
+                hi_z = (
+                    z3.IntVal(b.upper.numerator)
+                    if use_int
+                    else z3.Q(b.upper.numerator, b.upper.denominator)
+                )
+                solver.add(env[name] < hi_z if b.upper_strict else env[name] <= hi_z)
+            for ex in b.excluded:
+                ex_z = (
+                    z3.IntVal(ex.numerator)
+                    if use_int
+                    else z3.Q(ex.numerator, ex.denominator)
+                )
+                solver.add(env[name] != ex_z)
+        spec = eval_assumptions.get(name, {})
+        if spec.get("positive") or spec.get("domain") == "positive":
+            solver.add(env[name] > zero_val)
+        elif spec.get("negative"):
+            solver.add(env[name] < zero_val)
+        elif spec.get("nonnegative") or spec.get("domain") == "non_negative":
+            solver.add(env[name] >= zero_val)
+        if spec.get("nonzero"):
+            solver.add(env[name] != zero_val)
+
+    def _add_relation(rel: _RelationConstraint) -> None:
+        rl, rr = to_z3(rel.lhs), to_z3(rel.rhs)
+        ops = {
+            "<": rl < rr,
+            "<=": rl <= rr,
+            ">": rl > rr,
+            ">=": rl >= rr,
+            "!=": rl != rr,
+            "==": rl == rr,
+            "=": rl == rr,
+        }
+        if rel.op not in ops:
+            raise ValueError("unsupported z3 relation")
+        solver.add(ops[rel.op])
 
     try:
+        div_relations: list[_RelationConstraint] = []
         for rel in relations:
-            rl, rr = to_z3(rel.lhs, env), to_z3(rel.rhs, env)
-            ops = {"<": rl < rr, "<=": rl <= rr, ">": rl > rr, ">=": rl >= rr, "!=": rl != rr}
-            if rel.op in ops:
-                solver.add(ops[rel.op])
-        zl, zr = to_z3(lhs, env), to_z3(rhs, env)
-        solver.add(zl >= zr if strict else zl > zr)
-        return solver.check() == z3.unsat
+            if _has_neg_or_zero_pow(rel.lhs) or _has_neg_or_zero_pow(rel.rhs):
+                div_relations.append(rel)
+            else:
+                _add_relation(rel)
+        for rel in div_relations:
+            _add_relation(rel)
+
+        # Prevent Vacuous Truth: premises themselves must be strictly satisfiable.
+        if _check_with_budget() != z3.sat:
+            return None
+
+        zl, zr = to_z3(lhs), to_z3(rhs)
+        solver.push()
+        try:
+            solver.add(zl >= zr if strict else zl > zr)
+            return True if _check_with_budget() == z3.unsat else None
+        finally:
+            solver.pop()
     except Exception:
         return None
 
@@ -918,26 +1090,26 @@ def _prove_leq_or_lt(
     eval_assumptions: Mapping[str, dict[str, object]],
     deadline: float,
     depth: int = 0,
-) -> bool:
+) -> Literal["sympy", "z3_unsat"] | None:
     """Attempt sound proof of ``lhs < rhs`` (if ``strict``) or ``lhs <= rhs``."""
     import sympy
 
     if time.monotonic() > deadline or depth > 2:
-        return False
+        return None
 
     diff = lhs - rhs
     sign = _infer_sign(diff, bounds, relations)
     if sign == "negative" or (not strict and sign in {"nonpositive", "zero"}):
-        return True
+        return "sympy"
     if _analytic_upper_bound_sign(diff, bounds, relations, strict=strict):
-        return True
+        return "sympy"
 
     if depth == 0 and isinstance(lhs, sympy.Add):
         for term in lhs.args:
             neg_sign = _infer_sign(-term, bounds, relations)
             if neg_sign in {"positive", "nonnegative"}:
                 rest_lhs = sympy.Add(*(t for t in lhs.args if t is not term))
-                if _prove_leq_or_lt(
+                sub_method = _prove_leq_or_lt(
                     rest_lhs,
                     rhs,
                     strict=strict and neg_sign != "positive",
@@ -946,8 +1118,9 @@ def _prove_leq_or_lt(
                     eval_assumptions=eval_assumptions,
                     deadline=deadline,
                     depth=depth + 1,
-                ):
-                    return True
+                )
+                if sub_method is not None:
+                    return sub_method
 
     if (lhs.has(sympy.exp, sympy.Pow) or rhs.has(sympy.exp, sympy.Pow)) and (
         _infer_sign(lhs, bounds, relations) == "positive"
@@ -958,23 +1131,24 @@ def _prove_leq_or_lt(
         )
         log_sign = _infer_sign(log_diff, bounds, relations)
         if log_sign == "negative" or (not strict and log_sign in {"nonpositive", "zero"}):
-            return True
+            return "sympy"
         if _analytic_upper_bound_sign(log_diff, bounds, relations, strict=strict):
-            return True
+            return "sympy"
 
-    if depth == 0:
-        return (
-            _try_z3_prove(
-                lhs,
-                rhs,
-                strict=strict,
-                bounds=bounds,
-                relations=relations,
-                eval_assumptions=eval_assumptions,
-            )
-            is True
+    if depth == 0 and (
+        _try_z3_prove(
+            lhs,
+            rhs,
+            strict=strict,
+            bounds=bounds,
+            relations=relations,
+            eval_assumptions=eval_assumptions,
+            deadline=deadline,
         )
-    return False
+        is True
+    ):
+        return "z3_unsat"
+    return None
 
 
 def _satisfies_bound(val, bound: _ScalarBound | None) -> bool:  # noqa: ANN001
@@ -1389,6 +1563,7 @@ def verify_inequality_pair(
         return {"outcome": "error", "error_code": "INEQUALITY_CONVERSION_ERROR"}
 
     all_supported = True
+    used_z3 = False
     for lhs_sym, op, rhs_sym in sym_pairs:
         if time.monotonic() > deadline:
             return (
@@ -1432,7 +1607,7 @@ def verify_inequality_pair(
         ) or _has_unsafe_denominator_or_nonreal(rhs_sym, bounds, relations)
         if not unsafe:
             chk_lhs, chk_rhs = (lhs_sym, rhs_sym) if op in {"lt", "leq"} else (rhs_sym, lhs_sym)
-            if _prove_leq_or_lt(
+            proved_by = _prove_leq_or_lt(
                 chk_lhs,
                 chk_rhs,
                 strict=op in {"lt", "gt"},
@@ -1440,7 +1615,10 @@ def verify_inequality_pair(
                 relations=relations,
                 eval_assumptions=eval_assumptions,
                 deadline=deadline,
-            ):
+            )
+            if proved_by is not None:
+                if proved_by == "z3_unsat":
+                    used_z3 = True
                 continue
 
         all_supported = False
@@ -1463,7 +1641,8 @@ def verify_inequality_pair(
                 return ce
 
     if all_supported:
-        return {"outcome": "supported", "witness": {"method": support_method, "difference": "0"}}
+        method = "z3_unsat" if used_z3 else support_method
+        return {"outcome": "supported", "witness": {"method": method, "difference": "0"}}
     if timeout_note and time.monotonic() > deadline:
         return {"outcome": "timeout", "error_code": "INEQUALITY_TIMEOUT"}
     return {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}}

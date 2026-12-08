@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import json
+import re
+import time
+import tomllib
+from fractions import Fraction
+from pathlib import Path
 
 import pytest
 import sympy
 
 from app.formula_ast import parse_formula
 from app.inequality_checker import (
+    _try_z3_prove,
     evaluate_finite_sums_and_products,
     is_order_relation,
     verify_inequality_pair,
 )
 from app.sandbox import validate_worker_result
+from app.scalar_constraints import _RelationConstraint, _ScalarBound
 
 
 def _assert_sandbox_valid(result: dict[str, object]) -> None:
@@ -584,3 +591,343 @@ class TestEulerEAndFailClosedAdversarial:
         monkeypatch.setattr("app.inequality_checker.time.monotonic", lambda: next(ticks))
         res = verify_inequality_pair("x < x + 1", timeout_note=True)
         assert res == {"outcome": "timeout", "error_code": "INEQUALITY_TIMEOUT"}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 6. Z3 SMT Prover Soundness, Rational Division, Provenance & Pin Sync
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def test_dockerfile_sandbox_z3_pin_matches_pyproject_and_uv_lock() -> None:
+    graph_api_dir = Path(__file__).resolve().parents[1]
+    dockerfile = (graph_api_dir / "Dockerfile.sandbox").read_text(encoding="utf-8")
+    docker_match = re.search(r"z3-solver==([0-9A-Za-z._-]+)", dockerfile)
+    assert docker_match is not None, "Dockerfile.sandbox must pin z3-solver==<version>"
+    docker_ver = docker_match.group(1)
+
+    pyproject = tomllib.loads((graph_api_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    z3_deps = pyproject["project"]["optional-dependencies"]["z3"]
+    assert z3_deps == [f"z3-solver=={docker_ver}"]
+
+    uv_lock = tomllib.loads((graph_api_dir / "uv.lock").read_text(encoding="utf-8"))
+    lock_versions = [
+        pkg["version"] for pkg in uv_lock["package"] if pkg.get("name") == "z3-solver"
+    ]
+    assert lock_versions == [docker_ver]
+
+
+class TestZ3InequalityProver:
+    @pytest.fixture(autouse=True)
+    def _require_z3(self) -> None:
+        pytest.importorskip("z3")
+
+    def test_z3_proves_amgm_and_rational_inequalities_with_z3_unsat_witness(self) -> None:
+        amgm = verify_inequality_pair(
+            r"a^2 + b^2 + c^2 \ge a b + b c + c a",
+            symbol_assumptions={
+                "a": {"category": "scalar", "domain": "real"},
+                "b": {"category": "scalar", "domain": "real"},
+                "c": {"category": "scalar", "domain": "real"},
+            },
+        )
+        assert amgm == {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+        }
+        _assert_sandbox_valid(amgm)
+
+        nesbitt = verify_inequality_pair(
+            r"\frac{a}{b + c} + \frac{b}{c + a} + \frac{c}{a + b} \ge \frac{3}{2}",
+            symbol_assumptions={
+                "a": {"category": "scalar", "domain": "positive"},
+                "b": {"category": "scalar", "domain": "positive"},
+                "c": {"category": "scalar", "domain": "positive"},
+            },
+        )
+        assert nesbitt == {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+        }
+        _assert_sandbox_valid(nesbitt)
+
+        amgm_ratio = verify_inequality_pair(
+            r"\frac{a^2 + b^2 + c^2}{a b + b c + c a} \ge 1",
+            symbol_assumptions={
+                "a": {"category": "scalar", "domain": "positive"},
+                "b": {"category": "scalar", "domain": "positive"},
+                "c": {"category": "scalar", "domain": "positive"},
+            },
+        )
+        assert amgm_ratio == {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+        }
+        _assert_sandbox_valid(amgm_ratio)
+
+    def test_z3_handles_bernoulli_cauchy_schwarz_and_reciprocal_rational_directly(self) -> None:
+        for formula, assump in (
+            (
+                r"(1 + \gamma)^3 \ge 1 + 3\gamma",
+                {"gamma": {"category": "scalar", "domain": "non_negative"}},
+            ),
+            (
+                r"(1 + \gamma)^4 \ge 1 + 4\gamma",
+                {"gamma": {"category": "scalar", "domain": "non_negative"}},
+            ),
+            (
+                r"(a^2 + b^2)(c^2 + d^2) \ge (a c + b d)^2",
+                {
+                    "a": {"category": "scalar", "domain": "real"},
+                    "b": {"category": "scalar", "domain": "real"},
+                    "c": {"category": "scalar", "domain": "real"},
+                    "d": {"category": "scalar", "domain": "real"},
+                },
+            ),
+            (
+                r"(a + b)(\frac{1}{a} + \frac{1}{b}) \ge 4",
+                {
+                    "a": {"category": "scalar", "domain": "positive"},
+                    "b": {"category": "scalar", "domain": "positive"},
+                },
+            ),
+        ):
+            res = verify_inequality_pair(formula, symbol_assumptions=assump)
+            assert res["outcome"] == "supported"
+            _assert_sandbox_valid(res)
+
+        g = sympy.Symbol("gamma", real=True, nonnegative=True)
+        assert (
+            _try_z3_prove(
+                1 + 3 * g,
+                (1 + g) ** 3,
+                strict=False,
+                bounds={"gamma": _ScalarBound(lower=Fraction(0))},
+                relations=[],
+                eval_assumptions={"gamma": {"category": "scalar", "domain": "non_negative"}},
+            )
+            is True
+        )
+        assert (
+            _try_z3_prove(
+                1 + 4 * g,
+                (1 + g) ** 4,
+                strict=False,
+                bounds={"gamma": _ScalarBound(lower=Fraction(0))},
+                relations=[],
+                eval_assumptions={"gamma": {"category": "scalar", "domain": "non_negative"}},
+            )
+            is True
+        )
+        a, b, c, d = sympy.symbols("a b c d", real=True)
+        assert (
+            _try_z3_prove(
+                (a * c + b * d) ** 2,
+                (a**2 + b**2) * (c**2 + d**2),
+                strict=False,
+                bounds={},
+                relations=[],
+                eval_assumptions={
+                    n: {"category": "scalar", "domain": "real"} for n in ("a", "b", "c", "d")
+                },
+            )
+            is True
+        )
+        ap, bp = sympy.symbols("a b", positive=True)
+        assert (
+            _try_z3_prove(
+                sympy.Integer(4),
+                (ap + bp) * (1 / ap + 1 / bp),
+                strict=False,
+                bounds={
+                    "a": _ScalarBound(lower=Fraction(0), lower_strict=True),
+                    "b": _ScalarBound(lower=Fraction(0), lower_strict=True),
+                },
+                relations=[],
+                eval_assumptions={
+                    "a": {"category": "scalar", "domain": "positive"},
+                    "b": {"category": "scalar", "domain": "positive"},
+                },
+            )
+            is True
+        )
+
+    def test_z3_chained_inequality_attributes_z3_unsat_when_any_step_uses_z3(self) -> None:
+        chained = verify_inequality_pair(
+            r"a b + b c + c a \le a^2 + b^2 + c^2 \le (a + b + c)^2",
+            symbol_assumptions={
+                "a": {"category": "scalar", "domain": "non_negative"},
+                "b": {"category": "scalar", "domain": "non_negative"},
+                "c": {"category": "scalar", "domain": "non_negative"},
+            },
+        )
+        assert chained == {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+        }
+        _assert_sandbox_valid(chained)
+
+    def test_z3_prevents_vacuous_truth_on_nonlinear_contradictory_premises(self) -> None:
+        res = verify_inequality_pair(
+            "x < 0",
+            symbol_assumptions={
+                "x": {"category": "scalar", "domain": "real"},
+                "y": {"category": "scalar", "domain": "real"},
+            },
+            symbol_constraints={"x": ["x > 2", "x * y < 3"], "y": ["y > 2"]},
+        )
+        assert res == {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}}
+        _assert_sandbox_valid(res)
+
+        x, y = sympy.symbols("x y", real=True)
+        assert (
+            _try_z3_prove(
+                x,
+                sympy.Integer(0),
+                strict=True,
+                bounds={
+                    "x": _ScalarBound(lower=Fraction(2), lower_strict=True),
+                    "y": _ScalarBound(lower=Fraction(2), lower_strict=True),
+                },
+                relations=[_RelationConstraint(lhs=x * y, op="<", rhs=sympy.Integer(3))],
+                eval_assumptions={
+                    "x": {"category": "scalar", "domain": "real"},
+                    "y": {"category": "scalar", "domain": "real"},
+                },
+            )
+            is None
+        )
+
+    def test_z3_integer_real_mix_and_symbolic_exponent_remain_sound(self) -> None:
+        # Symbolic integer exponent cannot be encoded by Z3 and must stay unknown, never refuted.
+        bernoulli_sym = verify_inequality_pair(
+            r"(1 + \gamma)^T \ge 1 + T \gamma",
+            symbol_assumptions={
+                "gamma": {"category": "scalar", "domain": "non_negative"},
+                "T": {"category": "scalar", "domain": "integer"},
+            },
+            symbol_constraints={"T": ["T >= 1"]},
+        )
+        assert bernoulli_sym == {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}}
+        _assert_sandbox_valid(bernoulli_sym)
+
+        # Nonlinear integer polynomial uses pure Real QF_NRA (sound over-approx, no QF_NIRA).
+        int_amgm = verify_inequality_pair(
+            r"a^2 + b^2 + c^2 \ge a b + b c + c a",
+            symbol_assumptions={
+                "a": {"category": "scalar", "domain": "integer"},
+                "b": {"category": "scalar", "domain": "integer"},
+                "c": {"category": "scalar", "domain": "integer"},
+            },
+        )
+        assert int_amgm == {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+        }
+
+        # Linear integer goal x > 0 => x >= 1 uses pure QF_LIA cleanly.
+        x_int = sympy.Symbol("x", integer=True)
+        assert (
+            _try_z3_prove(
+                sympy.Integer(1),
+                x_int,
+                strict=False,
+                bounds={},
+                relations=[_RelationConstraint(lhs=x_int, op=">", rhs=sympy.Integer(0))],
+                eval_assumptions={"x": {"category": "scalar", "domain": "integer"}},
+            )
+            is True
+        )
+
+        # Integer-only truth n^2 >= n fails over R at 1/2: Z3 returns None and NEVER emits refuted.
+        int_only = verify_inequality_pair(
+            "n^2 >= n",
+            symbol_assumptions={"n": {"category": "scalar", "domain": "integer"}},
+        )
+        assert int_only["outcome"] == "unknown"
+
+    def test_z3_blocks_zero_denominator_holes_even_on_direct_calls(self) -> None:
+        hole_sq = verify_inequality_pair(
+            r"\frac{1}{x^2} > 0",
+            symbol_assumptions={"x": {"category": "scalar", "domain": "real"}},
+        )
+        assert hole_sq["outcome"] != "supported"
+
+        hole_cancel = verify_inequality_pair(
+            r"\frac{1}{x} < \frac{1}{x} + 1",
+            symbol_assumptions={"x": {"category": "scalar", "domain": "real"}},
+        )
+        assert hole_cancel["outcome"] != "supported"
+
+        x = sympy.Symbol("x", real=True)
+        assert (
+            _try_z3_prove(
+                sympy.Integer(0),
+                1 / x**2,
+                strict=True,
+                bounds={},
+                relations=[],
+                eval_assumptions={"x": {"category": "scalar", "domain": "real"}},
+            )
+            is None
+        )
+        assert (
+            _try_z3_prove(
+                1 / x,
+                1 / x + 1,
+                strict=True,
+                bounds={},
+                relations=[],
+                eval_assumptions={"x": {"category": "scalar", "domain": "real"}},
+            )
+            is None
+        )
+
+    def test_z3_rejects_transcendentals_high_degree_var_cap_and_expired_deadline(self) -> None:
+        x = sympy.Symbol("x", real=True)
+        real_one = {"x": {"category": "scalar", "domain": "real"}}
+        assert (
+            _try_z3_prove(
+                sympy.Integer(0),
+                sympy.exp(x),
+                strict=True,
+                bounds={},
+                relations=[],
+                eval_assumptions=real_one,
+            )
+            is None
+        )
+        assert (
+            _try_z3_prove(
+                sympy.Integer(0),
+                x**10,
+                strict=False,
+                bounds={},
+                relations=[],
+                eval_assumptions=real_one,
+            )
+            is None
+        )
+        many = sympy.symbols("x0 x1 x2 x3 x4 x5 x6 x7 x8", real=True)
+        assert (
+            _try_z3_prove(
+                sympy.Integer(0),
+                sum(v**2 for v in many),
+                strict=False,
+                bounds={},
+                relations=[],
+                eval_assumptions={v.name: {"category": "scalar", "domain": "real"} for v in many},
+            )
+            is None
+        )
+        assert (
+            _try_z3_prove(
+                sympy.Integer(0),
+                x**2,
+                strict=False,
+                bounds={},
+                relations=[],
+                eval_assumptions=real_one,
+                deadline=time.monotonic() - 1.0,
+            )
+            is None
+        )

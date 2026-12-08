@@ -119,6 +119,9 @@ _ALLOWLISTED_ENV_FILE_KEYS = frozenset(
         "FGL_LEAN_BIN",
         "FGL_LEAN_PROJECT_DIR",
         "FGL_ALLOW_LOCAL_LEAN",
+        "FGL_LEAN_CPU_CORES",
+        "FGL_LEAN_RAM_LIMIT_MB",
+        "FGL_LEAN_TIMEOUT_MS",
     }
 )
 _DETERMINISTIC_REVIEW_TIME = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)

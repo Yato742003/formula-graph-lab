@@ -250,6 +250,7 @@ def _validate_single_worker_result(result: object) -> dict[str, object] | None:
             "outcome": "supported",
             "witness": {"method": "sympy_assumptions_simplify", "difference": "0"},
         },
+        {"outcome": "supported", "witness": {"method": "z3_unsat", "difference": "0"}},
         {"outcome": "unknown", "witness": {"method": "sympy_inconclusive"}},
     ):
         return result  # type: ignore[return-value]

@@ -67,6 +67,29 @@ def test_symbolic_worker_respects_reviewed_assumptions_in_real_container():
     assert noncomm["outcome"] == "unknown", noncomm
 
 
+def test_symbolic_worker_z3_unsat_in_real_container():
+    assumptions = {
+        "a": {"category": "scalar", "domain": "real"},
+        "b": {"category": "scalar", "domain": "real"},
+        "c": {"category": "scalar", "domain": "real"},
+    }
+    res = run_sandbox(
+        {
+            "formula_a": "a^2 + b^2 + c^2",
+            "formula_b": "a*b + b*c + c*a",
+            "relation": ">=",
+            "format": "latex",
+            "symbol_assumptions": assumptions,
+        },
+        timeout_ms=5000,
+        image=image(),
+    )
+    assert res == {
+        "outcome": "supported",
+        "witness": {"method": "z3_unsat", "difference": "0"},
+    }
+
+
 def test_fixed_numerical_worker_in_real_container():
     result = run_numerical_sandbox({
         "suite_version": SUITE_VERSION,

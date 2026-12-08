@@ -1,0 +1,61 @@
+name: Lean 4 Sandbox Image
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'
+  push:
+    paths:
+      - 'services/graph-api/Dockerfile.lean'
+      - 'services/graph-api/app/lean_kernel.py'
+      - 'services/graph-api/app/lean_formalizer.py'
+      - '.github/workflows/lean-image.yml'
+  pull_request:
+    paths:
+      - 'services/graph-api/Dockerfile.lean'
+      - 'services/graph-api/app/lean_kernel.py'
+      - 'services/graph-api/app/lean_formalizer.py'
+      - '.github/workflows/lean-image.yml'
+permissions:
+  contents: read
+
+jobs:
+  lean-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build Lean 4 sandbox image
+        run: >-
+          docker buildx build --load
+          --cache-from=type=gha
+          --cache-to=type=gha,mode=max,ignore-error=true
+          -f services/graph-api/Dockerfile.lean
+          -t fgl-scan:lean-worker
+          services/graph-api
+      - name: Scan Lean 4 image with Trivy
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD:/reports"
+          aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+          image --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+          --format json --output /reports/lean-image-audit.json fgl-scan:lean-worker
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv==0.12.13
+      - run: uv sync --project services/graph-api --frozen --extra dev
+      - name: Run Lean 4 kernel sandbox tests
+        run: |
+          digest="$(docker image inspect --format '{{.Id}}' fgl-scan:lean-worker)"
+          OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+            FGL_LEAN_SANDBOX_IMAGE="$digest" \
+            uv run --no-sync --project services/graph-api \
+            pytest -c services/graph-api/pyproject.toml -m sandbox \
+            services/graph-api/tests/test_lean_kernel.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: lean-image-audit-${{ github.sha }}
+          path: lean-image-audit.json
+          retention-days: 30

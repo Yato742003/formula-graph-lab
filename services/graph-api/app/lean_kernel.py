@@ -23,6 +23,7 @@ Fail-closed invariants enforced unconditionally:
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import re
 import subprocess
@@ -51,8 +52,16 @@ from app.lean_formalizer import (
     generate_lean4_export,
 )
 from app.sandbox import IMAGE_ID, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES
-from app.security import worker_execution_limits
+from app.security import lean_execution_limits
 from app.symbol_contracts import ContractReview
+
+_TACTIC_IMPORTS: dict[str, tuple[str, ...]] = {
+    "ring": ("Mathlib.Tactic.Ring",),
+    "field_simp": ("Mathlib.Tactic.FieldSimp", "Mathlib.Tactic.Positivity"),
+    "linarith": ("Mathlib.Tactic.Linarith",),
+    "nlinarith": ("Mathlib.Tactic.Linarith",),
+    "norm_num": ("Mathlib.Tactic.NormNum",),
+}
 
 _ALLOWED_STANDALONE_TACTICS = frozenset(
     {
@@ -91,7 +100,7 @@ _MAX_DIAGNOSTIC_CHARS = 500
 _MIN_TIMEOUT_MS = 10
 _DEFAULT_TIMEOUT_MS = 15_000
 _MAX_TIMEOUT_MS = 120_000
-_DOCKER_MAX_TIMEOUT_MS = 30_000
+_DOCKER_MAX_TIMEOUT_MS = 60_000
 
 _ORIG_BOUNDED_PROCESS = _sandbox.bounded_process
 _ORIG_SUBPROCESS_RUN = subprocess.run
@@ -338,6 +347,64 @@ def _replace_single_sorry(
     return lean_code[:start] + tactic + lean_code[end:]
 
 
+def _inject_tactic_imports(lean_code: str, tactic: str = "") -> str:
+    """Insert minimal missing ``Mathlib.Tactic.*`` imports right after existing imports."""
+    code_clean = _strip_lean_comments(lean_code)
+    existing_imports = {
+        mod
+        for line in code_clean.splitlines()
+        if (match := re.match(r"^\s*(?:public\s+)?import\s+(.+)$", line))
+        for mod in re.findall(r"[A-Za-z0-9_.']+", match.group(1))
+    }
+    if "Mathlib" in existing_imports or "Mathlib.Tactic" in existing_imports:
+        return lean_code
+
+    try:
+        _name, _binders, _conclusion, proof_body = _extract_declaration_parts(code_clean)
+    except ValueError:
+        proof_body = code_clean
+    search_text = f"{tactic}\n{proof_body}" if tactic else proof_body
+    required = {
+        mod
+        for tac_name, mods in _TACTIC_IMPORTS.items()
+        if re.search(rf"\b{re.escape(tac_name)}\b", search_text)
+        for mod in mods
+    }
+    missing = [f"import {mod}" for mod in sorted(required) if mod not in existing_imports]
+    if not missing:
+        return lean_code
+
+    lines = lean_code.splitlines()
+    last_import_idx: int | None = None
+    insert_before_idx = 0
+    in_block_comment = False
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if in_block_comment:
+            if "-/" in stripped:
+                in_block_comment = False
+            insert_before_idx = idx + 1
+            continue
+        if not stripped or stripped.startswith("--"):
+            if last_import_idx is None:
+                insert_before_idx = idx + 1
+            continue
+        if stripped.startswith("/-") and not stripped.startswith(("/--", "/-!")):
+            if "-/" not in stripped[2:]:
+                in_block_comment = True
+            if last_import_idx is None:
+                insert_before_idx = idx + 1
+            continue
+        if re.match(r"^(?:public\s+)?import\s+", stripped):
+            last_import_idx = idx
+            continue
+        break
+
+    pos = (last_import_idx + 1) if last_import_idx is not None else insert_before_idx
+    updated = [*lines[:pos], *missing, *lines[pos:]]
+    return "\n".join(updated) + ("\n" if lean_code.endswith("\n") else "")
+
+
 def _prepare_candidate_proof(lean_code: str, theorem_name: str, tactic: str) -> str:
     """Validate single-sorry replacement (or sorry-free user body) and append ``#print axioms``."""
     _decl_name, sorry_spans, assign_offset = _validate_lean_declaration_for_kernel(
@@ -355,12 +422,13 @@ def _prepare_candidate_proof(lean_code: str, theorem_name: str, tactic: str) -> 
                 f"Tactic {tactic!r} is not in the allowlisted standalone Lean tactics."
             )
         candidate = _replace_single_sorry(lean_code, sorry_spans[0], cleaned_tactic, assign_offset)
+        candidate = _inject_tactic_imports(candidate, cleaned_tactic)
     else:
         if cleaned_tactic and cleaned_tactic not in _ALLOWED_STANDALONE_TACTICS:
             raise ValueError(
                 f"Tactic {tactic!r} is not in the allowlisted standalone Lean tactics."
             )
-        candidate = lean_code
+        candidate = _inject_tactic_imports(lean_code)
 
     return candidate.rstrip() + f"\n\n#print axioms {theorem_name}\n"
 
@@ -372,9 +440,10 @@ def lean_docker_command(image: str, name: str, timeout_ms: int) -> list[str]:
     if type(timeout_ms) is not int or not _MIN_TIMEOUT_MS <= timeout_ms <= _MAX_TIMEOUT_MS:
         raise ValueError("Invalid Lean sandbox timeout.")
 
-    limits = worker_execution_limits()
+    limits = lean_execution_limits()
     ram_mb = limits.ram_bytes // (1024 * 1024)
-    effective_timeout_ms = min(timeout_ms, _DOCKER_MAX_TIMEOUT_MS)
+    effective_timeout_ms = min(timeout_ms, limits.timeout_ms)
+    cpu_s = math.ceil((effective_timeout_ms / 1000.0) * limits.cpu_cores) + 5
     return [
         "docker",
         "run",
@@ -390,10 +459,10 @@ def lean_docker_command(image: str, name: str, timeout_ms: int) -> list[str]:
         f"--memory={ram_mb}m",
         f"--memory-swap={ram_mb}m",
         f"--cpus={limits.cpu_cores}",
-        "--pids-limit=16",
-        "--ulimit=nofile=256:256",
+        f"--pids-limit={limits.pids_limit}",
+        f"--ulimit=nofile={limits.nofile_limit}:{limits.nofile_limit}",
         "--ulimit=core=0:0",
-        "--ulimit=cpu=30:30",
+        f"--ulimit=cpu={cpu_s}:{cpu_s}",
         "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
         "--shm-size=4m",
         "--ipc=private",
@@ -496,8 +565,9 @@ def _run_docker_lean(
     if len(payload) > MAX_INPUT_BYTES:
         return _KernelRunOutput(None, "", "", error_code="LEAN_INPUT_LIMIT")
     name = "fgl-lean-" + uuid4().hex
+    limits = lean_execution_limits()
     command = lean_docker_command(image, name, timeout_ms)
-    wall_timeout = min(timeout_ms, _DOCKER_MAX_TIMEOUT_MS) / 1000 + 10.0
+    wall_timeout = min(timeout_ms, limits.timeout_ms) / 1000.0 + 10.0
     invoked_container = False
     try:
         invoked_container = True
@@ -984,8 +1054,11 @@ def verify_lean4_proof(
                     current_lean_code, effective_theorem_name, tactic
                 )
                 normalized_tac = _normalize_tactic(tactic)
-                clean_candidate = _replace_single_sorry(
-                    current_lean_code, sorry_spans[0], normalized_tac, assign_offset
+                clean_candidate = _inject_tactic_imports(
+                    _replace_single_sorry(
+                        current_lean_code, sorry_spans[0], normalized_tac, assign_offset
+                    ),
+                    normalized_tac,
                 )
             except ValueError as exc:
                 return _rejected_result(
@@ -1000,6 +1073,7 @@ def verify_lean4_proof(
     else:
         try:
             prepared = _prepare_candidate_proof(current_lean_code, effective_theorem_name, "")
+            clean_candidate = _inject_tactic_imports(current_lean_code)
         except ValueError as exc:
             return _rejected_result(
                 lean_code=current_lean_code,
@@ -1009,7 +1083,7 @@ def verify_lean4_proof(
                 diagnostics=[str(exc)],
                 hint="Remove forbidden tokens or commands from the Lean proof body.",
             )
-        attempts = [(None, prepared, current_lean_code)]
+        attempts = [(None, prepared, clean_candidate)]
 
     # Step 2: Resolve kernel execution backend fail-closed.
     execution_mode, exec_fn, config_hint = _resolve_backend(

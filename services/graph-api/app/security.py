@@ -200,6 +200,37 @@ def worker_execution_limits() -> WorkerLimits:
     )
 
 
+def _clamped_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(minimum, min(value, maximum))
+
+
+@dataclass(frozen=True)
+class LeanLimits:
+    ram_bytes: int
+    timeout_ms: int
+    cpu_cores: int
+    pids_limit: int
+    nofile_limit: int
+
+
+def lean_execution_limits() -> LeanLimits:
+    """Returns runtime compute/RAM/timeout/descriptor caps for Lean 4 kernel containers."""
+    ram_mb = _clamped_int_env("FGL_LEAN_RAM_LIMIT_MB", 2048, 512, 4096)
+    timeout_ms = _clamped_int_env("FGL_LEAN_TIMEOUT_MS", 30_000, 1_000, 60_000)
+    cpu_cores = _clamped_int_env("FGL_LEAN_CPU_CORES", 2, 1, 4)
+    return LeanLimits(
+        ram_bytes=ram_mb * 1024 * 1024,
+        timeout_ms=timeout_ms,
+        cpu_cores=cpu_cores,
+        pids_limit=64,
+        nofile_limit=4096,
+    )
+
+
 _SENSITIVE_KEYS = {
     "token",
     "secret",

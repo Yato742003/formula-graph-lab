@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from datetime import UTC, datetime
@@ -15,9 +16,11 @@ from app.lean_kernel import (
     LeanKernelVerificationResult,
     _parse_lean_axioms,
     _prepare_candidate_proof,
+    _run_docker_lean,
     lean_docker_command,
     verify_lean4_proof,
 )
+from app.security import LeanLimits, lean_execution_limits
 from app.symbol_contracts import ContractReview, ReviewedContractValue
 
 _PINNED_LEAN_IMAGE = "sha256:" + "b" * 64
@@ -55,6 +58,9 @@ def _clear_lean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "FGL_LEAN_BIN",
         "FGL_LEAN_PROJECT_DIR",
         "FGL_ALLOW_LOCAL_LEAN",
+        "FGL_LEAN_RAM_LIMIT_MB",
+        "FGL_LEAN_TIMEOUT_MS",
+        "FGL_LEAN_CPU_CORES",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -756,3 +762,290 @@ def test_kernel_sorry_warning_and_standing_rulings_and_docker_limits(
     assert missing_proj.kernel_status == "failed"
     assert missing_proj.kernel_checked is False
     assert missing_proj.error_code == "LEAN_PROJECT_DIR_NOT_FOUND"
+
+
+# ── 6. Lean execution limits & tactic import injection ───────────────────
+
+
+def test_lean_execution_limits_defaults_and_clamping(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_lean_env(monkeypatch)
+    defaults = lean_execution_limits()
+    assert isinstance(defaults, LeanLimits)
+    assert defaults == LeanLimits(
+        ram_bytes=2048 * 1024 * 1024,
+        timeout_ms=30_000,
+        cpu_cores=2,
+        pids_limit=64,
+        nofile_limit=4096,
+    )
+
+    monkeypatch.setenv("FGL_LEAN_RAM_LIMIT_MB", "16384")
+    monkeypatch.setenv("FGL_LEAN_TIMEOUT_MS", "120000")
+    monkeypatch.setenv("FGL_LEAN_CPU_CORES", "16")
+    assert lean_execution_limits() == LeanLimits(
+        ram_bytes=4096 * 1024 * 1024,
+        timeout_ms=60_000,
+        cpu_cores=4,
+        pids_limit=64,
+        nofile_limit=4096,
+    )
+
+    monkeypatch.setenv("FGL_LEAN_RAM_LIMIT_MB", "64")
+    monkeypatch.setenv("FGL_LEAN_TIMEOUT_MS", "200")
+    monkeypatch.setenv("FGL_LEAN_CPU_CORES", "0")
+    assert lean_execution_limits() == LeanLimits(
+        ram_bytes=512 * 1024 * 1024,
+        timeout_ms=1_000,
+        cpu_cores=1,
+        pids_limit=64,
+        nofile_limit=4096,
+    )
+
+    monkeypatch.setenv("FGL_LEAN_RAM_LIMIT_MB", "bad")
+    monkeypatch.setenv("FGL_LEAN_TIMEOUT_MS", "")
+    monkeypatch.setenv("FGL_LEAN_CPU_CORES", "nan")
+    assert lean_execution_limits() == defaults
+
+
+def test_lean_docker_command_emits_lean_limits_and_dynamic_cpu_ulimit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_lean_env(monkeypatch)
+    default_cmd = lean_docker_command(_PINNED_LEAN_IMAGE, "fgl-lean-" + "c" * 32, 15_000)
+    for flag in (
+        "--memory=2048m",
+        "--memory-swap=2048m",
+        "--cpus=2",
+        "--pids-limit=64",
+        "--ulimit=nofile=4096:4096",
+        "--ulimit=core=0:0",
+        "--ulimit=cpu=35:35",
+        "15.000s",
+    ):
+        assert flag in default_cmd
+
+    monkeypatch.setenv("FGL_LEAN_RAM_LIMIT_MB", "4096")
+    monkeypatch.setenv("FGL_LEAN_TIMEOUT_MS", "60000")
+    monkeypatch.setenv("FGL_LEAN_CPU_CORES", "4")
+    high_cmd = lean_docker_command(_PINNED_LEAN_IMAGE, "fgl-lean-" + "d" * 32, 45_000)
+    for flag in (
+        "--memory=4096m",
+        "--memory-swap=4096m",
+        "--cpus=4",
+        "--pids-limit=64",
+        "--ulimit=nofile=4096:4096",
+        "--ulimit=cpu=185:185",
+        "45.000s",
+    ):
+        assert flag in high_cmd
+
+    monkeypatch.setenv("FGL_LEAN_TIMEOUT_MS", "20000")
+    monkeypatch.setenv("FGL_LEAN_CPU_CORES", "2")
+    clamped_cmd = lean_docker_command(_PINNED_LEAN_IMAGE, "fgl-lean-" + "e" * 32, 90_000)
+    assert "20.000s" in clamped_cmd
+    assert "--ulimit=cpu=45:45" in clamped_cmd
+
+
+def test_prepare_candidate_proof_injects_minimal_tactic_imports() -> None:
+    draft = (
+        "import Mathlib.Data.Real.Basic\n"
+        "/-- Comment mentioning ring and linarith stays untouched. -/\n"
+        "theorem fgl_lemma (x : ℝ) : x + x = 2 * x := by\n"
+        "  sorry\n"
+    )
+
+    ring_prep = _prepare_candidate_proof(draft, "fgl_lemma", "ring")
+    assert (
+        "import Mathlib.Data.Real.Basic\nimport Mathlib.Tactic.Ring\n/-- Comment"
+        in ring_prep
+    )
+    assert "Mathlib.Tactic.Linarith" not in ring_prep
+
+    fs_ring_prep = _prepare_candidate_proof(draft, "fgl_lemma", "field_simp; ring")
+    assert "import Mathlib.Tactic.FieldSimp\n" in fs_ring_prep
+    assert "import Mathlib.Tactic.Positivity\n" in fs_ring_prep
+    assert "import Mathlib.Tactic.Ring\n" in fs_ring_prep
+    assert fs_ring_prep.index("import Mathlib.Tactic.Ring") < fs_ring_prep.index("/-- Comment")
+
+    lin_prep = _prepare_candidate_proof(draft, "fgl_lemma", "linarith")
+    assert "import Mathlib.Tactic.Linarith\n" in lin_prep
+
+    norm_prep = _prepare_candidate_proof(draft, "fgl_lemma", "norm_num")
+    assert "import Mathlib.Tactic.NormNum\n" in norm_prep
+
+    rfl_prep = _prepare_candidate_proof(draft, "fgl_lemma", "rfl")
+    assert "Mathlib.Tactic." not in rfl_prep
+
+    already_imported = (
+        "import Mathlib.Data.Real.Basic\n"
+        "import Mathlib.Tactic.Ring\n"
+        "theorem fgl_lemma (x : ℝ) : x + x = 2 * x := by\n"
+        "  sorry\n"
+    )
+    deduped = _prepare_candidate_proof(already_imported, "fgl_lemma", "ring")
+    assert deduped.count("import Mathlib.Tactic.Ring") == 1
+
+    user_linarith = (
+        "import Mathlib.Data.Real.Basic\n"
+        "theorem fgl_lemma (a : ℝ) (b : ℝ) : a + b = b + a := by\n"
+        "  linarith\n"
+    )
+    user_prep = _prepare_candidate_proof(user_linarith, "fgl_lemma", "")
+    assert "import Mathlib.Tactic.Linarith\n" in user_prep
+
+    seen_payloads: list[str] = []
+
+    def capturing_runner(code: str, _timeout_ms: int) -> tuple[int, str, str]:
+        seen_payloads.append(code)
+        thm = _extract_print_axiom_target(code)
+        return 0, f"'{thm}' depends on axioms: [propext, Classical.choice, Quot.sound]\n", ""
+
+    res = verify_lean4_proof(
+        lean_code=user_linarith,
+        source_latex="a + b",
+        target_latex="b + a",
+        contract_reviews=[_accepted("a"), _accepted("b")],
+        scope="lean-kernel-test",
+        runner=capturing_runner,
+    )
+    assert res.proof_status == "PROVED"
+    assert res.kernel_checked is True
+    assert "import Mathlib.Tactic.Linarith" in seen_payloads[0]
+    assert "import Mathlib.Tactic.Linarith" in res.lean_code
+
+
+# ── 7. Real-container Lean 4 sandbox smoke tests ─────────────────────────
+
+
+def _require_lean_sandbox_image(monkeypatch: pytest.MonkeyPatch) -> str:
+    image = os.getenv("FGL_LEAN_SANDBOX_IMAGE", "").strip()
+    if not image:
+        pytest.skip("FGL_LEAN_SANDBOX_IMAGE is not set")
+    monkeypatch.setenv("FGL_LEAN_SANDBOX_IMAGE", image)
+    return image
+
+
+@pytest.mark.sandbox
+def test_real_container_proves_polynomial_identity_with_ring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _require_lean_sandbox_image(monkeypatch)
+    result = verify_lean4_proof(
+        source_latex="(a + b)^2",
+        target_latex="a^2 + 2 a b + b^2",
+        contract_reviews=[_accepted("a"), _accepted("b")],
+        scope="lean-kernel-test",
+        candidate_tactics=("ring",),
+    )
+    assert result.status == "ok", result
+    assert result.execution_mode == "docker_sandbox"
+    assert result.kernel_status == "proved"
+    assert result.proof_status == "PROVED"
+    assert result.kernel_checked is True
+    assert result.tactic_used == "ring"
+    assert "sorryAx" not in result.axioms
+
+
+@pytest.mark.sandbox
+def test_real_container_proves_rational_identity_with_field_simp_ring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _require_lean_sandbox_image(monkeypatch)
+    result = verify_lean4_proof(
+        source_latex=r"\frac{a c + b}{c}",
+        target_latex=r"a + \frac{b}{c}",
+        contract_reviews=[
+            _accepted("a"),
+            _accepted("b"),
+            _accepted("c", domain="positive", constraints=["c > 0"]),
+        ],
+        scope="lean-kernel-test",
+        candidate_tactics=("ring", "field_simp; ring"),
+    )
+    assert result.status == "ok", result
+    assert result.execution_mode == "docker_sandbox"
+    assert result.proof_status == "PROVED"
+    assert result.kernel_checked is True
+    assert result.tactic_used == "field_simp; ring"
+    assert "sorryAx" not in result.axioms
+
+
+@pytest.mark.sandbox
+def test_real_container_proves_bernoulli_via_caller_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _require_lean_sandbox_image(monkeypatch)
+    bernoulli_lean = (
+        "import Mathlib.Algebra.Order.Ring.Pow\n"
+        "import Mathlib.Analysis.SpecialFunctions.Pow.Real\n"
+        "import Mathlib.Data.Int.Basic\n"
+        "import Mathlib.Data.Real.Basic\n"
+        "import Mathlib.Tactic.Lift\n"
+        "theorem fgl_bernoulli\n"
+        "    (γ : ℝ) (h_γ_nonneg : 0 ≤ γ) (n : ℤ) (h_n_nonneg : 0 ≤ n)\n"
+        "    : |(1 + γ) ^ (n) - (1 + n * γ)| = (1 + γ) ^ (n) - (1 + n * γ) := by\n"
+        "  apply abs_of_nonneg\n"
+        "  apply sub_nonneg.mpr\n"
+        "  lift n to ℕ using h_n_nonneg\n"
+        "  simp only [zpow_natCast, Int.cast_natCast]\n"
+        "  exact one_add_mul_le_pow (by linarith) n\n"
+    )
+    result = verify_lean4_proof(
+        lean_code=bernoulli_lean,
+        source_latex=r"|(1 + \gamma)^n - (1 + n \cdot \gamma)|",
+        target_latex=r"(1 + \gamma)^n - (1 + n \cdot \gamma)",
+        contract_reviews=[
+            _accepted("gamma", domain="non_negative", constraints=["gamma >= 0"]),
+            _accepted("n", domain="integer"),
+        ],
+        standing_assumptions={"0 ≤ n": "Bernoulli integer exponent"},
+        scope="lean-kernel-test",
+    )
+    assert result.status == "ok", result
+    assert result.execution_mode == "docker_sandbox"
+    assert result.proof_status == "PROVED"
+    assert result.kernel_checked is True
+    assert "sorryAx" not in result.axioms
+
+
+@pytest.mark.sandbox
+def test_real_container_refutes_false_and_sorry_proofs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image = _require_lean_sandbox_image(monkeypatch)
+    false_res = verify_lean4_proof(
+        source_latex="(a + b)^2",
+        target_latex="a^2 + b^2",
+        contract_reviews=[_accepted("a"), _accepted("b")],
+        scope="lean-kernel-test",
+        candidate_tactics=("ring", "linarith"),
+    )
+    assert false_res.status == "error"
+    assert false_res.execution_mode == "docker_sandbox"
+    assert false_res.kernel_status == "failed"
+    assert false_res.proof_status == "FROZEN_UNPROVED"
+    assert false_res.kernel_checked is False
+
+    sorry_res = verify_lean4_proof(
+        source_latex="(a + b)^2",
+        target_latex="a^2 + 2 a b + b^2",
+        contract_reviews=[_accepted("a"), _accepted("b")],
+        scope="lean-kernel-test",
+        candidate_tactics=(),
+    )
+    assert sorry_res.status == "error"
+    assert sorry_res.proof_status == "FROZEN_UNPROVED"
+    assert sorry_res.kernel_checked is False
+
+    raw_sorry = _run_docker_lean(
+        "import Mathlib.Data.Real.Basic\n"
+        "theorem fgl_raw_sorry (x : ℝ) : x = x := by sorry\n"
+        "#print axioms fgl_raw_sorry\n",
+        image=image,
+        timeout_ms=15_000,
+    )
+    assert raw_sorry.returncode == 0
+    assert "sorry" in raw_sorry.stdout.lower()
+    axioms, parsed_ok = _parse_lean_axioms(raw_sorry.stdout, "fgl_raw_sorry")
+    assert parsed_ok is True
+    assert "sorryAx" in axioms

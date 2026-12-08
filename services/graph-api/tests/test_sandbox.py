@@ -149,3 +149,27 @@ def test_worker_validator_accepts_batched_results_and_strict_counterexamples():
 
     bad_empty_batch = {"results": []}
     assert validate_worker_result(json.dumps(bad_empty_batch).encode())["outcome"] == "error"
+
+
+def test_worker_validator_allows_strict_z3_unsat_witness_only():
+    valid = {"outcome": "supported", "witness": {"method": "z3_unsat", "difference": "0"}}
+    assert validate_worker_result(json.dumps(valid).encode()) == valid
+
+    for invalid in (
+        {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0", "extra": 1},
+        },
+        {"outcome": "supported", "witness": {"method": "z3_unsat", "difference": "1"}},
+        {"outcome": "supported", "witness": {"method": "z3_unsat", "difference": "0.0"}},
+        {"outcome": "supported", "witness": {"method": "z3_unsat", "difference": 0}},
+        {
+            "outcome": "supported",
+            "witness": {"method": "z3_unsat", "difference": "0"},
+            "extra": True,
+        },
+    ):
+        assert validate_worker_result(json.dumps(invalid).encode()) == {
+            "outcome": "error",
+            "error_code": "INVALID_WORKER_RESPONSE",
+        }
