@@ -937,7 +937,7 @@ def test_real_container_proves_polynomial_identity_with_ring(
         scope="lean-kernel-test",
         candidate_tactics=("ring",),
     )
-    assert result.status == "ok", result
+    assert result.status == "ok", f"{result.error_code}: {result.diagnostics}"
     assert result.execution_mode == "docker_sandbox"
     assert result.kernel_status == "proved"
     assert result.proof_status == "PROVED"
@@ -952,8 +952,8 @@ def test_real_container_proves_rational_identity_with_field_simp_ring(
 ) -> None:
     _require_lean_sandbox_image(monkeypatch)
     result = verify_lean4_proof(
-        source_latex=r"\frac{a c + b}{c}",
-        target_latex=r"a + \frac{b}{c}",
+        source_latex=r"\frac{(a + b)^2 c}{c}",
+        target_latex=r"a^2 + 2 a b + b^2",
         contract_reviews=[
             _accepted("a"),
             _accepted("b"),
@@ -962,7 +962,9 @@ def test_real_container_proves_rational_identity_with_field_simp_ring(
         scope="lean-kernel-test",
         candidate_tactics=("ring", "field_simp; ring"),
     )
-    assert result.status == "ok", result
+    assert result.status == "ok", (
+        f"{result.error_code}: {result.diagnostics} (tactic={result.tactic_used})"
+    )
     assert result.execution_mode == "docker_sandbox"
     assert result.proof_status == "PROVED"
     assert result.kernel_checked is True
@@ -1001,7 +1003,7 @@ def test_real_container_proves_bernoulli_via_caller_proof(
         standing_assumptions={"0 ≤ n": "Bernoulli integer exponent"},
         scope="lean-kernel-test",
     )
-    assert result.status == "ok", result
+    assert result.status == "ok", f"{result.error_code}: {result.diagnostics}"
     assert result.execution_mode == "docker_sandbox"
     assert result.proof_status == "PROVED"
     assert result.kernel_checked is True

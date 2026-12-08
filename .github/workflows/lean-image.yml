@@ -8,12 +8,14 @@ on:
       - 'services/graph-api/Dockerfile.lean'
       - 'services/graph-api/app/lean_kernel.py'
       - 'services/graph-api/app/lean_formalizer.py'
+      - 'services/graph-api/tests/test_lean_kernel.py'
       - '.github/workflows/lean-image.yml'
   pull_request:
     paths:
       - 'services/graph-api/Dockerfile.lean'
       - 'services/graph-api/app/lean_kernel.py'
       - 'services/graph-api/app/lean_formalizer.py'
+      - 'services/graph-api/tests/test_lean_kernel.py'
       - '.github/workflows/lean-image.yml'
 permissions:
   contents: read
