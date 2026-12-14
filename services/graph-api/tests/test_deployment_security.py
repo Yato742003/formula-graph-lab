@@ -40,3 +40,21 @@ def test_security_ci_and_deployment_keep_frozen_inputs_and_fail_closed_scan_gate
     assert compose["services"]["graph-api"]["read_only"] is True
     for service in compose["services"].values():
         assert all(port.startswith("127.0.0.1:") for port in service.get("ports", []))
+
+
+def test_dockerignore_allowlists_all_app_subpackages() -> None:
+    graph_api = Path(__file__).resolve().parents[1]
+    dockerignore_lines = {
+        line.strip()
+        for line in (graph_api / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    subpackages = sorted(
+        p.parent.name
+        for p in (graph_api / "app").glob("*/__init__.py")
+        if p.parent.name != "__pycache__"
+    )
+    assert subpackages, "Expected Python subpackages under services/graph-api/app/"
+    for pkg in subpackages:
+        assert f"!app/{pkg}/" in dockerignore_lines
+        assert f"!app/{pkg}/*.py" in dockerignore_lines

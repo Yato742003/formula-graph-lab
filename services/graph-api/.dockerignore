@@ -21,3 +21,11 @@ crates/fgl-egraph-rs/**/*.whl
 !app/routers/*.py
 !app/research_repo/
 !app/research_repo/*.py
+!app/formula_ast/
+!app/formula_ast/*.py
+!app/symbol_contracts/
+!app/symbol_contracts/*.py
+!app/mcp_tools/
+!app/mcp_tools/*.py
+!app/research_jobs/
+!app/research_jobs/*.py
