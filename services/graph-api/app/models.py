@@ -5,8 +5,16 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
+from app.symbol_contracts.models import validate_feature_map_contract
 from app.verification import VerificationVector
 
 
@@ -303,6 +311,7 @@ class ReviewedFormulaContract(BaseModel):
     category: ConcreteSymbolCategory
     shape: list[int | str] | None = Field(default=None, max_length=16)
     feature_rank: int | None = Field(default=None, gt=0, le=100_000, strict=True)
+    feature_output_domain: Literal["strictly_positive_real"] | None = None
     domain: FormulaSymbolDomain = "real"
     constraints: list[str] = Field(default_factory=list, max_length=50)
     scope: str | None = Field(default=None, min_length=1, max_length=500)
@@ -321,6 +330,18 @@ class ReviewedFormulaContract(BaseModel):
     resource_class: Literal["unknown", "not_applicable", "cpu", "gpu"] = "unknown"
 
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def validate_feature_rank(self) -> ReviewedFormulaContract:
+        validate_feature_map_contract(self)
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_contract(self, handler):
+        payload = handler(self)
+        if self.feature_output_domain is None:
+            payload.pop("feature_output_domain", None)
+        return payload
 
 
 class ContractReviewCreateRequest(BaseModel):
@@ -355,12 +376,6 @@ class ContractReviewCreateRequest(BaseModel):
             raise ValueError("An accepted review requires the reviewed contract.")
         if self.reviewed_contract is not None and self.reviewed_contract.name != self.symbol_name:
             raise ValueError("Reviewed contract must match the reviewed symbol.")
-        if (
-            self.reviewed_contract is not None
-            and self.reviewed_contract.feature_rank is not None
-            and self.reviewed_contract.category != "vector"
-        ):
-            raise ValueError("Feature rank is only valid for a reviewed vector contract.")
         return self
 
 

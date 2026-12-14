@@ -197,6 +197,7 @@ def make_contract_review(body: ContractReviewCreateRequest, actor: ServiceActor)
                 else None
             ),
             feature_rank=body.reviewed_contract.feature_rank,
+            feature_output_domain=body.reviewed_contract.feature_output_domain,
             domain=body.reviewed_contract.domain,
             constraints=body.reviewed_contract.constraints,
             scope=body.reviewed_contract.scope,
