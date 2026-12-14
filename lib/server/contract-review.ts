@@ -1,3 +1,4 @@
+import { GRAPH_API_ENUMS, type GraphApiSchemas } from '../generated/graph-api-types';
 import type { GraphApiConfiguration } from './paper-import';
 import { signedGraphHeaders } from './graph-service-auth';
 import {
@@ -9,22 +10,30 @@ import {
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const UUID =
   /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-const SYMBOL_CATEGORIES = new Set([
-  'scalar',
-  'vector',
-  'matrix',
-  'tensor',
-  'function',
-  'distribution',
-  'index',
-]);
-const SYMBOL_DOMAINS = new Set([
-  'real',
-  'positive',
-  'non_negative',
-  'complex',
-  'integer',
-]);
+const SYMBOL_CATEGORIES = new Set<ReviewedContractInput['category']>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.category,
+);
+const SYMBOL_DOMAINS = new Set<ReviewedContractInput['domain']>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.domain,
+);
+const NORMALIZATIONS = new Set<NonNullable<ReviewedContractInput['normalization']>>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.normalization,
+);
+const MASKS = new Set<NonNullable<ReviewedContractInput['mask']>>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.mask,
+);
+const RESOURCE_CLASSES = new Set<NonNullable<ReviewedContractInput['resource_class']>>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.resource_class,
+);
+const OUTPUT_DOMAINS = new Set<NonNullable<ReviewedContractInput['feature_output_domain']>>(
+  GRAPH_API_ENUMS.ReviewedFormulaContract.feature_output_domain,
+);
+const REVIEWER_ROLES = new Set<ContractReviewResult['reviewer_role']>(
+  GRAPH_API_ENUMS.ContractReviewResponse.reviewer_role,
+);
+const REVIEW_DECISIONS = new Set<ContractReviewInput['decision']>(
+  GRAPH_API_ENUMS.ContractReviewCreateRequest.decision,
+);
 const INPUT_FIELDS = new Set([
   'equation_uuid',
   'symbol_name',
@@ -47,38 +56,31 @@ const CONTRACT_FIELDS = new Set([
   'resource_class',
 ]);
 
-export type ReviewedContractInput = {
-  name: string;
-  category: string;
-  shape: Array<number | string> | null;
-  feature_rank?: number | null;
-  feature_output_domain?: 'strictly_positive_real' | null;
-  domain: string;
-  constraints: string[];
+type GeneratedContract = GraphApiSchemas['ReviewedFormulaContract'];
+
+export type ReviewedContractInput = Omit<
+  GeneratedContract,
+  'shape' | 'domain' | 'constraints' | 'scope'
+> & {
+  shape: Exclude<GeneratedContract['shape'], undefined>;
+  domain: NonNullable<GeneratedContract['domain']>;
+  constraints: NonNullable<GeneratedContract['constraints']>;
   scope?: string;
-  normalization?: string;
-  mask?: string;
-  causal?: boolean | null;
-  resource_class?: 'unknown' | 'not_applicable' | 'cpu' | 'gpu';
 };
 
-export type ContractReviewInput = {
-  equation_uuid: string;
-  symbol_name: string;
-  decision: 'accepted' | 'rejected';
+export type ContractReviewInput = Omit<
+  GraphApiSchemas['ContractReviewCreateRequest'],
+  'workspace_id' | 'reviewed_contract' | 'evidence'
+> & {
   reviewed_contract: ReviewedContractInput | null;
-  evidence: string[];
+  evidence: NonNullable<GraphApiSchemas['ContractReviewCreateRequest']['evidence']>;
 };
 
-export type ContractReviewResult = ContractReviewInput & {
-  review_id: string;
-  workspace_id: string;
-  reviewer_id: string;
-  reviewer_role: 'researcher' | 'reviewer' | 'admin';
-  schema_version: 'contract-review.v1';
-  reviewed_at: string;
-  replayed: boolean;
-};
+export type ContractReviewResult = ContractReviewInput &
+  Omit<
+    GraphApiSchemas['ContractReviewResponse'],
+    keyof ContractReviewInput | 'reviewed_contract' | 'evidence'
+  >;
 
 export type ContractReviewErrorCode =
   | 'GRAPH_API_INVALID_RESPONSE'
@@ -102,10 +104,14 @@ export function parseContractReviewInput(value: unknown): ContractReviewInput {
   const equationUuid = boundedString(input.equation_uuid, 200);
   if (!UUID.test(equationUuid)) throw new TypeError('Invalid equation UUID.');
   const symbolName = boundedString(input.symbol_name, 200);
-  const decision = input.decision;
-  if (decision !== 'accepted' && decision !== 'rejected') {
+  const rawDecision = input.decision;
+  if (
+    typeof rawDecision !== 'string' ||
+    !REVIEW_DECISIONS.has(rawDecision as ContractReviewInput['decision'])
+  ) {
     throw new TypeError('Invalid review decision.');
   }
+  const decision = rawDecision as ContractReviewInput['decision'];
   const reviewedContract =
     input.reviewed_contract == null
       ? null
@@ -152,8 +158,15 @@ export class HttpContractReviewClient {
         url,
         {
           method: 'POST',
-          headers: await signedGraphHeaders(this.configuration, url, 'POST', body,
-            actorId, workspaceId, { 'idempotency-key': idempotencyKey }),
+          headers: await signedGraphHeaders(
+            this.configuration,
+            url,
+            'POST',
+            body,
+            actorId,
+            workspaceId,
+            { 'idempotency-key': idempotencyKey },
+          ),
           body,
           redirect: 'manual',
           signal: AbortSignal.timeout(20_000),
@@ -199,11 +212,14 @@ function parseReviewedContract(
   const name = boundedString(contract.name, 200);
   if (name !== symbolName)
     throw new TypeError('Reviewed symbol does not match.');
-  const category = boundedString(contract.category, 32);
-  if (!SYMBOL_CATEGORIES.has(category))
+  const rawCategory = boundedString(contract.category, 32);
+  if (!SYMBOL_CATEGORIES.has(rawCategory as ReviewedContractInput['category']))
     throw new TypeError('Invalid category.');
-  const domain = boundedString(contract.domain, 32);
-  if (!SYMBOL_DOMAINS.has(domain)) throw new TypeError('Invalid domain.');
+  const category = rawCategory as ReviewedContractInput['category'];
+  const rawDomain = boundedString(contract.domain, 32);
+  if (!SYMBOL_DOMAINS.has(rawDomain as ReviewedContractInput['domain']))
+    throw new TypeError('Invalid domain.');
+  const domain = rawDomain as ReviewedContractInput['domain'];
   const rawShape = contract.shape;
   if (rawShape !== null && !Array.isArray(rawShape)) {
     throw new TypeError('Invalid shape.');
@@ -227,50 +243,64 @@ function parseReviewedContract(
   if (shape !== null && shape.length > 16)
     throw new TypeError('Shape is too large.');
   const featureRank = contract.feature_rank;
-  if (featureRank !== undefined && featureRank !== null &&
-      (typeof featureRank !== 'number' || !Number.isInteger(featureRank) ||
-        featureRank < 1 || featureRank > 100000 || !['vector', 'function'].includes(category))) {
+  if (
+    featureRank !== undefined &&
+    featureRank !== null &&
+    (typeof featureRank !== 'number' ||
+      !Number.isInteger(featureRank) ||
+      featureRank < 1 ||
+      featureRank > 100000 ||
+      !['vector', 'function'].includes(category))
+  ) {
     throw new TypeError('Feature rank must be a bounded positive integer on a feature-map contract.');
   }
-  const outputDomain = contract.feature_output_domain;
+  const rawOutputDomain = contract.feature_output_domain;
   if (category === 'function' && featureRank != null) {
-    if (outputDomain !== 'strictly_positive_real' || domain !== 'real' ||
-        shape?.length !== 1 || typeof shape[0] !== 'number') {
+    if (
+      typeof rawOutputDomain !== 'string' ||
+      !OUTPUT_DOMAINS.has(
+        rawOutputDomain as NonNullable<ReviewedContractInput['feature_output_domain']>,
+      ) ||
+      domain !== 'real' ||
+      shape?.length !== 1 ||
+      typeof shape[0] !== 'number'
+    ) {
       throw new TypeError('A feature-map function needs real input shape and positive output domain.');
     }
-  } else if (outputDomain != null) throw new TypeError('Output domain requires a ranked function.');
+  } else if (rawOutputDomain != null) {
+    throw new TypeError('Output domain requires a ranked function.');
+  }
   const scope =
     contract.scope == null
       ? undefined
       : boundedString(contract.scope, 500);
-  const normalization = contract.normalization;
-  if (normalization !== undefined && (
-    typeof normalization !== 'string' ||
-    !['none', 'l1', 'l2', 'softmax', 'layer_norm', 'rms_norm', 'batch_norm', 'unknown'].includes(normalization)
-  )) throw new TypeError('Invalid normalization.');
-  const mask = contract.mask;
-  if (mask !== undefined && (
-    typeof mask !== 'string' ||
-    !['none', 'causal', 'padding', 'sliding_window', 'custom', 'missing'].includes(mask)
-  )) throw new TypeError('Invalid mask.');
+  const normalization = parseOptionalEnum(
+    contract.normalization,
+    NORMALIZATIONS,
+    'Invalid normalization.',
+  );
+  const mask = parseOptionalEnum(contract.mask, MASKS, 'Invalid mask.');
   const causal = contract.causal;
   if (causal !== undefined && causal !== null && typeof causal !== 'boolean') {
     throw new TypeError('Invalid causality.');
   }
-  const resourceClass = contract.resource_class;
-  if (resourceClass !== undefined &&
-      resourceClass !== 'unknown' &&
-      resourceClass !== 'not_applicable' &&
-      resourceClass !== 'cpu' &&
-      resourceClass !== 'gpu') {
-    throw new TypeError('Invalid resource class.');
-  }
+  const resourceClass = parseOptionalEnum(
+    contract.resource_class,
+    RESOURCE_CLASSES,
+    'Invalid resource class.',
+  );
   return {
     name,
     category,
     shape,
     ...(featureRank !== undefined ? { feature_rank: featureRank as number | null } : {}),
-    ...(outputDomain != null ? { feature_output_domain: outputDomain as 'strictly_positive_real' } : {}),
+    ...(rawOutputDomain != null
+      ? {
+          feature_output_domain: rawOutputDomain as NonNullable<
+            ReviewedContractInput['feature_output_domain']
+          >,
+        }
+      : {}),
     domain,
     constraints: boundedStringArray(contract.constraints, 50, 500),
     ...(scope ? { scope } : {}),
@@ -293,7 +323,10 @@ function parseContractReviewResult(value: unknown): ContractReviewResult {
   const reviewId = boundedString(result.review_id, 200);
   if (!UUID.test(reviewId)) throw new TypeError('Invalid review UUID.');
   const reviewerRole = result.reviewer_role;
-  if (!['researcher', 'reviewer', 'admin'].includes(String(reviewerRole))) {
+  if (
+    typeof reviewerRole !== 'string' ||
+    !REVIEWER_ROLES.has(reviewerRole as ContractReviewResult['reviewer_role'])
+  ) {
     throw new TypeError('Invalid reviewer role.');
   }
   if (result.schema_version !== 'contract-review.v1') {
@@ -314,6 +347,18 @@ function parseContractReviewResult(value: unknown): ContractReviewResult {
     reviewed_at: reviewedAt,
     replayed: result.replayed,
   };
+}
+
+function parseOptionalEnum<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<T>,
+  message: string,
+): T | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !allowed.has(value as T)) {
+    throw new TypeError(message);
+  }
+  return value as T;
 }
 
 function record(value: unknown): Record<string, unknown> {

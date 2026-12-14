@@ -1,3 +1,5 @@
+import type { GraphApiSchemas } from '@/lib/generated/graph-api-types';
+
 export type ProblemOption = {
   specId: string;
   version: number;
@@ -34,13 +36,7 @@ export type ProposalGenerationCapability =
 export type NumericalFixtureReceipt = {
   resultId: string;
   executionImage: string | null;
-  outcome:
-    | 'passed_suite'
-    | 'counterexample'
-    | 'unknown'
-    | 'unsupported'
-    | 'timeout'
-    | 'error';
+  outcome: GraphApiSchemas['NumericalFixtureReceipt']['outcome'];
   createdAt: string;
   suiteVersion: string;
   seed: number;
@@ -51,16 +47,16 @@ export type NumericalFixtureReceipt = {
 };
 
 export type ResearchCaseReceipt = {
-  evaluationRole?: 'legacy_full' | 'search' | 'holdout';
+  evaluationRole?: GraphApiSchemas['ResearchCaseReceipt']['evaluation_role'];
   protocolReviewed?: boolean;
   bindingId: string;
   resultId: string;
-  outcome: 'supported_on_protocol' | 'failed_on_protocol' | 'inconclusive';
+  outcome: GraphApiSchemas['ResearchCaseReceipt']['outcome'];
   holdoutMean: number | null;
   holdoutCi95Low: number | null;
   holdoutCi95High: number | null;
-  claimScope: 'synthetic_operator_only_no_product_claim';
-  performanceClaim: false;
+  claimScope: NonNullable<GraphApiSchemas['ResearchCaseReceipt']['claim_scope']>;
+  performanceClaim: NonNullable<GraphApiSchemas['ResearchCaseReceipt']['performance_claim']>;
 };
 
 export type ResearchCaseEvidenceView = ResearchCaseReceipt & {
@@ -69,19 +65,9 @@ export type ResearchCaseEvidenceView = ResearchCaseReceipt & {
 
 export type CandidateCheckReceipt = {
   checkId: string;
-  checkerVersion:
-    | 'candidate-static.v1'
-    | 'candidate-static.v2'
-    | 'candidate-static.v3'
-    | 'candidate-static.v4';
-  outcome:
-    | 'supported'
-    | 'refuted'
-    | 'unknown'
-    | 'unsupported'
-    | 'timeout'
-    | 'error';
-  scope: 'candidate_structure' | 'feature_kernel_identity';
+  checkerVersion: NonNullable<GraphApiSchemas['CandidateCheckResult']['checker_version']>;
+  outcome: GraphApiSchemas['CandidateCheckResult']['outcome'];
+  scope: GraphApiSchemas['CandidateCheckResult']['scope'];
   parse: 'supported' | 'unsupported' | 'error';
   type: 'well_typed' | 'ill_typed' | 'unknown';
   claim: string;
@@ -93,7 +79,7 @@ export type CandidateCheckReceipt = {
 export type AdmissionReceipt = {
   decisionId: string;
   allowed: boolean;
-  outcome: 'allowed' | 'conditional' | 'denied';
+  outcome: GraphApiSchemas['AdmissionDecision']['outcome'];
   ruleId: string;
   reasons: string[];
   inputResultIds: string[];
@@ -107,7 +93,7 @@ export type CandidateReceipt = {
   specId: string;
   mappingId: string | null;
   operator: string;
-  semantics: 'preserving' | 'approximation' | 'hypothesis_changing';
+  semantics: GraphApiSchemas['CompiledCandidate']['semantics_class'];
   obligations: {
     name: string;
     status: 'discharged' | 'conditional' | 'unresolved';

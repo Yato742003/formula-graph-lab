@@ -3,11 +3,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import QuickVerifyPanel from './quick-verify-panel';
 import type { PaperProvenanceContext, QuickContractSummary } from '@/lib/report-export';
+import { GRAPH_API_ENUMS } from '@/lib/generated/graph-api-types';
 import type { ReviewedContractInput } from '@/lib/server/contract-review';
 
 type ContextHint = {
   symbol: string;
-  category?: ReviewedContractInput['category'] | null;
+  category?: ReviewedContractInput['category'] | 'unknown' | null;
   domain?: ReviewedContractInput['domain'] | null;
   shape?: (string | number)[] | null;
   constraints?: string[];
@@ -25,8 +26,8 @@ type Entry = {
 };
 type Row = {symbol: string; value: ReviewedContractInput; shape: string; selected: boolean;
   approved: boolean; confidence: number; contextHint: ContextHint | null; w3cIntent: string | null};
-const categories = ['scalar', 'vector', 'matrix', 'tensor', 'function', 'distribution', 'index'];
-const domains = ['real', 'positive', 'non_negative', 'complex', 'integer'];
+const categories = GRAPH_API_ENUMS.ReviewedFormulaContract.category;
+const domains = GRAPH_API_ENUMS.ReviewedFormulaContract.domain;
 
 export interface BatchContractReviewPanelProps {
   equation: string;
@@ -207,8 +208,10 @@ export default function BatchContractReviewPanel({
           )}
           {(['category','domain'] as const).map(field => <label key={field}>{field}
             <select id={`batch-${field}-${slug}`} name={`${field}_${slug}`} value={row.value[field]} onChange={e => update(i, {approved: false,
-              value: {...row.value, [field]: e.target.value}})}>
-              {Array.from(new Set([row.value[field], ...(field === 'category' ? categories : domains)])).map(v =>
+              value: field === 'category'
+                ? {...row.value, category: e.target.value as ReviewedContractInput['category']}
+                : {...row.value, domain: e.target.value as ReviewedContractInput['domain']}})}>
+              {Array.from(new Set<string>([row.value[field], ...(field === 'category' ? categories : domains)])).map(v =>
                 <option key={v}>{v}</option>)}</select></label>)}
           <label>Shape<input id={`batch-shape-${slug}`} name={`shape_${slug}`} value={row.shape} placeholder="Shape e.g. n, d" onChange={e => update(i, {approved: false, shape: e.target.value})}/></label>
         </fieldset>;

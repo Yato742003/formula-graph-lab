@@ -12,9 +12,9 @@ const input = {
   decision: 'accepted' as const,
   reviewed_contract: {
     name: 'x',
-    category: 'scalar',
+    category: 'scalar' as const,
     shape: [],
-    domain: 'real',
+    domain: 'real' as const,
     constraints: [],
   },
   evidence: ['source-anchor:S1.E1'],

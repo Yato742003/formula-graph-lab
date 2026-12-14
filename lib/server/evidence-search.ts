@@ -1,3 +1,4 @@
+import { GRAPH_API_ENUMS } from '../generated/graph-api-types';
 import type {
   EvidenceEntityType,
   EvidenceSearchHit,
@@ -17,29 +18,11 @@ const MAX_GRAPH_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_HITS = 50;
 const ARXIV_ID = /^\d{4}\.\d{4,5}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-const ENTITY_TYPES = new Set<EvidenceEntityType>([
-  'Paper',
-  'PaperVersion',
-  'Section',
-  'Equation',
-  'Symbol',
-  'Assumption',
-  'Claim',
-  'Concept',
-  'Method',
-  'Experiment',
-  'Hypothesis',
-]);
-const VERIFICATION_STATUSES = new Set<VerificationStatus>([
-  'reported',
-  'draft',
-  'invalid',
-  'well_typed',
-  'numerically_plausible',
-  'symbolically_verified',
-  'human_reviewed',
-]);
-const MATCH_SOURCES = new Set(['lexical', 'semantic', 'graph'] as const);
+const ENTITY_TYPES = new Set<EvidenceEntityType>(GRAPH_API_ENUMS.EvidenceSearchHit.kind);
+const VERIFICATION_STATUSES = new Set<VerificationStatus>(
+  GRAPH_API_ENUMS.EvidenceSearchHit.verification_status,
+);
+const MATCH_SOURCES = new Set(GRAPH_API_ENUMS.EvidenceSearchHit.match_sources);
 const INPUT_FIELDS = new Set([
   'query',
   'paper_id',

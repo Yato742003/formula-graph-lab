@@ -1,3 +1,4 @@
+import { GRAPH_API_ENUMS } from '../generated/graph-api-types';
 import type {
   EvidenceImportReceipt,
   ImportedEquation,
@@ -17,12 +18,9 @@ import {
 const MAX_GRAPH_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SECTIONS = 2_000;
 const MAX_EQUATIONS = 10_000;
-const EXTRACTION_METHODS = new Set<ImportedEquation['extraction_method']>([
-  'tex_annotation',
-  'alttext',
-  'mathml_text',
-  'assembled_tex',
-]);
+const EXTRACTION_METHODS = new Set<ImportedEquation['extraction_method']>(
+  GRAPH_API_ENUMS.ExtractedEquation.extraction_method,
+);
 
 export type ImportErrorCode =
   | 'DATABASE_UNAVAILABLE'

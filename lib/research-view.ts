@@ -1,3 +1,5 @@
+import type { GraphApiSchemas } from './generated/graph-api-types';
+
 export type CompatibilityView = {
   mappingId: string;
   producer: {
@@ -65,7 +67,7 @@ export type ProposalView = {
   sourceRefs: ProposalSourceRef[];
   operator: string;
   operatorVersion: string;
-  semantics: 'preserving' | 'approximation' | 'hypothesis_changing';
+  semantics: GraphApiSchemas['ResearchProposal']['semantics_class'];
   transform: Record<string, unknown>;
   assumptions: string[];
   rationale: string;
@@ -78,8 +80,8 @@ export type ProposalReviewView = {
   proposalId: string;
   proposalHash: string;
   reviewerId: string;
-  reviewerRole: 'researcher' | 'reviewer' | 'admin';
-  decision: 'accept_for_compilation' | 'reject';
+  reviewerRole: GraphApiSchemas['ProposalReviewRecord']['reviewer_role'];
+  decision: GraphApiSchemas['ProposalReviewRecord']['decision'];
   notes: string;
   reviewedAt: string;
 };
