@@ -132,8 +132,16 @@ export default function ResearchMovePanel({
   );
   const proposalReviewInFlight = useRef(new Set<string>());
   const proposalReviewRetry = useRef(new Map<string, { body: string; key: string }>());
-  const replayReportRequest = useRef<AbortController | null>(null);
-  const bundleExportRequest = useRef<AbortController | null>(null);
+  const replayReportRequest = useRef<{
+    candidateId: string;
+    activityId: string;
+    controller: AbortController;
+  } | null>(null);
+  const bundleExportRequest = useRef<{
+    candidateId: string;
+    activityId: string;
+    controller: AbortController;
+  } | null>(null);
 
   const eligibleProblems = useMemo(
     () => problems.filter((problem) => problem.allowsMix),
@@ -294,13 +302,28 @@ export default function ResearchMovePanel({
     return () => controller.abort();
   }, [candidateHistoryOffset, candidateHistoryRevision, dialogOpen, surface, reloadSignal]);
 
-  useEffect(
-    () => () => {
-      replayReportRequest.current?.abort();
-      bundleExportRequest.current?.abort();
-    },
-    [dialogOpen, receipt?.candidateId, receipt?.activityId],
-  );
+  useEffect(() => {
+    const activeCandidateId = receipt?.candidateId;
+    const activeActivityId = receipt?.activityId;
+    return () => {
+      if (
+        replayReportRequest.current &&
+        replayReportRequest.current.candidateId === activeCandidateId &&
+        replayReportRequest.current.activityId === activeActivityId
+      ) {
+        replayReportRequest.current.controller.abort();
+        replayReportRequest.current = null;
+      }
+      if (
+        bundleExportRequest.current &&
+        bundleExportRequest.current.candidateId === activeCandidateId &&
+        bundleExportRequest.current.activityId === activeActivityId
+      ) {
+        bundleExportRequest.current.controller.abort();
+        bundleExportRequest.current = null;
+      }
+    };
+  }, [dialogOpen, receipt?.candidateId, receipt?.activityId]);
 
   useEffect(() => {
     if (!dialogOpen || surface === 'reports') return;
@@ -764,9 +787,13 @@ export default function ResearchMovePanel({
   async function loadReplayReport() {
     const activeReceipt = receipt;
     if (!activeReceipt) return;
-    replayReportRequest.current?.abort();
+    replayReportRequest.current?.controller.abort();
     const controller = new AbortController();
-    replayReportRequest.current = controller;
+    replayReportRequest.current = {
+      candidateId: activeReceipt.candidateId,
+      activityId: activeReceipt.activityId,
+      controller,
+    };
     setReplayReportAttempt({
       candidateId: activeReceipt.candidateId,
       activityId: activeReceipt.activityId,
@@ -807,9 +834,13 @@ export default function ResearchMovePanel({
     const activeReport = reportAttempt?.report;
     if (!activeReceipt || !activeReport) return;
 
-    bundleExportRequest.current?.abort();
+    bundleExportRequest.current?.controller.abort();
     const controller = new AbortController();
-    bundleExportRequest.current = controller;
+    bundleExportRequest.current = {
+      candidateId: activeReceipt.candidateId,
+      activityId: activeReceipt.activityId,
+      controller,
+    };
     setBundleExportAttempt({
       candidateId: activeReceipt.candidateId,
       activityId: activeReceipt.activityId,

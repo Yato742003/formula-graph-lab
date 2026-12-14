@@ -230,7 +230,7 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
   const [exportingSpecId, setExportingSpecId] = useState<string | null>(null);
   const exporting = exportingSpecId === specId;
   const [revision, setRevision] = useState(0);
-  const exportAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<{ specId: string; controller: AbortController } | null>(null);
   const activeSpecIdRef = useRef(specId);
   const startRetry = useRef<{ specId: string; key: string } | null>(null);
   const stopRetry = useRef<{ evolutionId: string; key: string } | null>(null);
@@ -403,9 +403,11 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
   useEffect(() => {
     activeSpecIdRef.current = specId;
     return () => {
-      exportAbortRef.current?.abort();
-      exportAbortRef.current = null;
-      setExportingSpecId(null);
+      if (exportAbortRef.current?.specId === specId) {
+        exportAbortRef.current.controller.abort();
+        exportAbortRef.current = null;
+      }
+      setExportingSpecId((current) => (current === specId ? null : current));
     };
   }, [specId]);
 
@@ -413,9 +415,9 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
     const targetCampaign = campaign;
     const requestSpecId = specId;
     if (!targetCampaign || exporting) return;
-    exportAbortRef.current?.abort();
+    exportAbortRef.current?.controller.abort();
     const controller = new AbortController();
-    exportAbortRef.current = controller;
+    exportAbortRef.current = { specId: requestSpecId, controller };
     setExportingSpecId(requestSpecId);
     try {
       let reportInput: EvolutionCampaignReportInput;
@@ -480,7 +482,7 @@ export default function EvolutionPanel({ specId }: { specId: string }) {
           : `Exported ${bundle.filenameBase}.${format} from server evolution report.`,
       );
     } finally {
-      if (exportAbortRef.current === controller) {
+      if (exportAbortRef.current?.controller === controller) {
         exportAbortRef.current = null;
       }
       if (!controller.signal.aborted && activeSpecIdRef.current === requestSpecId) {
