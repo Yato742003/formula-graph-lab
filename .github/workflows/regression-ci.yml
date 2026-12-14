@@ -31,7 +31,7 @@ jobs:
       - run: >-
           uv pip install --python services/graph-api/.venv/bin/python --force-reinstall --no-deps
           services/graph-api/crates/fgl-egraph-rs/target/wheels/*.whl
-      - run: uv run --no-sync --project services/graph-api ruff check services/graph-api/app services/graph-api/tests
+      - run: uv run --no-sync --project services/graph-api ruff check services/graph-api/app services/graph-api/tests scripts/sync_openapi_types.py
       - run: uv run --no-sync --project services/graph-api pytest -c services/graph-api/pyproject.toml services/graph-api/tests
       - run: uv export --project services/graph-api --frozen --no-dev --no-emit-project --extra z3 -o /tmp/fgl-runtime.txt > /dev/null
       - run: uv tool run pip-audit==2.10.1 -r /tmp/fgl-runtime.txt --require-hashes --format json -o python-audit.json

@@ -35,6 +35,7 @@ yarn-error.log*
 /.logs/
 /.services.pids.json
 /docs/
+/reports/
 
 # deployment and generated files
 .vercel

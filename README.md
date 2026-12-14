@@ -102,8 +102,8 @@ Four fixed anchor-finding queries × 3 alternating repeats on isolated Neo4j (`k
 - Extracts MathML/LaTeX fragments with immutable SHA-256 source digests, exact HTML anchors, section hierarchy, and explicit extraction warnings.
 
 ### 3. Fail-Closed AST, Symbol Contracts & Bounded Verification
-- **Formula AST Parser (`formula_ast.py`)**: Deterministic parser with explicit node/depth budgets and alpha-canonicalization; unsupported LaTeX fails closed instead of guessing.
-- **Human-Reviewed Symbol Contracts (`symbol_contracts.py`)**: Separates inferred hints from append-only human `ContractReview` records covering category (`scalar`/`vector`/`matrix`/`tensor`/`function`), shape, domain (`real`/`positive`/`non_negative`/`integer`/`complex`), normalization, causality, and denominator/log domain obligations.
+- **Formula AST Parser (`app/formula_ast/`)**: Deterministic parser with explicit node/depth budgets and alpha-canonicalization; unsupported LaTeX fails closed instead of guessing.
+- **Human-Reviewed Symbol Contracts (`app/symbol_contracts/`)**: Separates inferred hints from append-only human `ContractReview` records covering category (`scalar`/`vector`/`matrix`/`tensor`/`function`), shape, domain (`real`/`positive`/`non_negative`/`integer`/`complex`), normalization, causality, and denominator/log domain obligations.
 - **Layered Verification (`verification.py`, `numerical_verification.py`, `research_case.py`)**:
   - Bounded SymPy symbolic equivalence & counterexample detection inside `Dockerfile.sandbox`.
   - Numerical feature-map fixture suite (`float32`/`float64`, causal perturbation checks) for compiled candidate transforms.
@@ -116,7 +116,7 @@ Four fixed anchor-finding queries × 3 alternating repeats on isolated Neo4j (`k
 
 ### 5. Agent-Native MCP Server (`fgl-mcp`)
 Expose FormulaGraph Lab's deterministic verification engines directly to IDE coding agents (Claude Desktop, Cursor, Codex, Antigravity) over **`stdio`** (default) or **`streamable-http`** (`--transport streamable-http --host 127.0.0.1 --port 8765`), installed via `pip install -e "./services/graph-api[mcp]"`:
-- **7 Read-Only Scientific Tools:** `fgl_extract_tex`, `fgl_analyze_formula`, `fgl_check_compatibility`, `fgl_verify_derivation` (single rewrite & multi-step chains up to 8 steps), `fgl_export_lean4_draft`, `fgl_audit_lean4_statement` (five-bin protocol, pairs with `lean-lsp-mcp`), and `fgl_search_evidence` (optional read-only workspace-scoped Neo4j search).
+- **9 Scientific Tools:** `fgl_extract_tex`, `fgl_ingest_tex`, `fgl_analyze_formula`, `fgl_check_compatibility`, `fgl_verify_derivation` (single rewrite & multi-step chains up to 8 steps), `fgl_export_lean4_draft`, `fgl_audit_lean4_statement` (five-bin protocol, pairs with `lean-lsp-mcp`), `fgl_verify_lean4_proof` (isolated Lean 4 / Mathlib kernel container), and `fgl_search_evidence` (optional read-only workspace-scoped Neo4j search).
 - **2 MCP Resources & 10-Question Eval Suite:** `fgl://policy/epistemic-boundaries`, `fgl://schema/contract-presets`, and [`services/graph-api/evals/fgl_mcp_eval.xml`](services/graph-api/evals/fgl_mcp_eval.xml).
 - **Fail-Closed Symbolic Execution:** Runs inside pinned Docker sandbox (`FGL_SANDBOX_IMAGE=sha256:...`) when configured; otherwise stops at AST + contract + SymPy domain preflight (`preflight_only`) unless explicitly opted into `--allow-local-subprocess` (or `FGL_MCP_ALLOW_LOCAL_SUBPROCESS=true`).
 
@@ -259,6 +259,11 @@ Copy [`.env.example`](.env.example) to `.env`:
 
 - [**`PRODUCT.md`**](./PRODUCT.md) — Product positioning, epistemic guarantees & accessibility contracts
 - [**`DESIGN.md`**](./DESIGN.md) — OKLCH design tokens, typography & 2D/3D viewport rules
+- [**`docs/ANALYSIS.md`**](./docs/ANALYSIS.md) — Mission, KISS/YAGNI/DRY/SoC/SOLID engineering audit, Actors, Use Cases, FR/NFR & Domain Glossary
+- [**`docs/ARCHITECTURE.md`**](./docs/ARCHITECTURE.md) — HLD C4 diagrams (Context/Container/Component), deployment topology, trust boundaries & ADRs (`ADR-001`..`ADR-006`)
+- [**`docs/DETAILED_DESIGN.md`**](./docs/DETAILED_DESIGN.md) — LLD D1 ERD, Neo4j graph schema, `fgl1` protocol, API/MCP contracts, Sequence & State Machine diagrams & refactoring blueprint
+- [**`docs/THREAT_MODEL.md`**](./docs/THREAT_MODEL.md) — Security perimeter & FGL-H1..H6 threat controls
+- [**`docs/RESEARCH_SANDBOX.md`**](./docs/RESEARCH_SANDBOX.md) — Air-gapped Docker worker isolation, limits & recovery runbook
 - [**`docs/PHASE5_COMPLETION.md`**](./docs/PHASE5_COMPLETION.md) — Phase 5 handoff: bounded evolution, locked holdout, retrieval A/B & replay
 - [**`reports/FGL602_FGL603_HARDENING.md`**](./reports/FGL602_FGL603_HARDENING.md) — Sprint 6 security hardening, execution profiles & FGL-603 telemetry/DLQ verification
 - [**`reports/PLAYBOOK3_SECURITY_SUPPLY_CHAIN_AUDIT.md`**](./reports/PLAYBOOK3_SECURITY_SUPPLY_CHAIN_AUDIT.md) — Playbook 3 differential security review, sharp-edges matrix, supply-chain audit & Threat Model P1 verification

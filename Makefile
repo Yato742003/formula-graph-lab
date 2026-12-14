@@ -3,7 +3,7 @@ SHELL := /usr/bin/env bash
 
 PYTHON ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else command -v python3 || command -v python; fi)
 
-.PHONY: dev-sandbox help setup db-up db-down db-migrate api web mcp verify build build-wasm test-integration test-sandbox benchmark replay drill-backup-restore
+.PHONY: dev-sandbox help setup db-up db-down db-migrate api web mcp verify build build-wasm sync-types test-integration test-sandbox benchmark replay drill-backup-restore
 
 help: ## Show available cross-platform targets (macOS / Linux / Git Bash)
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -36,7 +36,7 @@ mcp: ## Run FormulaGraph Lab MCP server (fgl-mcp) over stdio (set FGL_SANDBOX_IM
 	cd services/graph-api && $(abspath $(PYTHON)) -m app.mcp_server --transport stdio
 
 verify: ## Run full offline verification gate (Ruff, Pytest, Oxlint, TypeScript, Vitest, Rust proptest)
-	cd services/graph-api && $(abspath $(PYTHON)) -m ruff check app tests
+	cd services/graph-api && $(abspath $(PYTHON)) -m ruff check app tests ../../scripts/sync_openapi_types.py
 	cd services/graph-api && $(abspath $(PYTHON)) -m pytest -m "not integration and not live and not sandbox" -q
 	npm run lint
 	npx tsc --noEmit --incremental false
@@ -45,6 +45,9 @@ verify: ## Run full offline verification gate (Ruff, Pytest, Oxlint, TypeScript,
 
 build: ## Build production Cloudflare Worker / Vinext bundle
 	npm run build
+
+sync-types: ## Export FastAPI OpenAPI JSON and regenerate TypeScript contract types
+	$(PYTHON) scripts/sync_openapi_types.py
 
 build-wasm: ## Compile Rust layout engine crate to public/wasm/formula-layout.wasm
 	cd crates/formula-layout-wasm && cargo test --quiet && cargo build --target wasm32-unknown-unknown --release

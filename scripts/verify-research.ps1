@@ -18,7 +18,7 @@ function Invoke-ResearchCheck {
 
 Push-Location (Join-Path $researchRoot 'services\graph-api')
 try {
-    Invoke-ResearchCheck $researchPython @('-m', 'ruff', 'check', 'app', 'tests')
+    Invoke-ResearchCheck $researchPython @('-m', 'ruff', 'check', 'app', 'tests', '../../scripts/sync_openapi_types.py')
     Invoke-ResearchCheck $researchPython @(
         '-m', 'pytest', '-m', 'not integration and not live and not sandbox', '-q'
     )
