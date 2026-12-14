@@ -116,9 +116,9 @@ function Get-D1TableCounts {
     $raw = Invoke-Checked -FilePath $WranglerBin -Arguments @(
         "d1", "execute", "site-creator-d1", "--local", "--cwd", $CwdDir, "--json", "--command", $sql
     ) -Label "Wrangler D1 count query ($CwdDir)"
-    $jsonText = ($raw | Out-String)
-    $idx = $jsonText.IndexOf("[")
-    if ($idx -lt 0) {
+    $jsonText = (($raw | Out-String) -replace "\x1B\[[0-9;]*[A-Za-z]", "")
+    $idx = ([regex]::Match($jsonText, '\[\s*\{')).Index
+    if ($idx -le 0 -and -not ($jsonText -match '^\s*\[\s*\{')) {
         throw "Unexpected Wrangler D1 JSON output:`n$jsonText"
     }
     $parsed = ($jsonText.Substring($idx)) | ConvertFrom-Json
@@ -135,8 +135,8 @@ function Get-D1PaperRow {
     $raw = Invoke-Checked -FilePath $WranglerBin -Arguments @(
         "d1", "execute", "site-creator-d1", "--local", "--cwd", $CwdDir, "--json", "--command", $sql
     ) -Label "Wrangler D1 paper verify ($CwdDir)"
-    $jsonText = ($raw | Out-String)
-    $idx = $jsonText.IndexOf("[")
+    $jsonText = (($raw | Out-String) -replace "\x1B\[[0-9;]*[A-Za-z]", "")
+    $idx = ([regex]::Match($jsonText, '\[\s*\{')).Index
     $parsed = ($jsonText.Substring($idx)) | ConvertFrom-Json
     return $parsed[0].results[0]
 }
